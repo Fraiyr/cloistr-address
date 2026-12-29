@@ -138,7 +138,7 @@ Out of scope:
 
 | # | Requirement | Test | Live |
 |---|---|---|---|
-| R9.1 | WHEN a pod starts THE SYSTEM SHALL apply only new migrations, one starter at a time; refuse a changed or stray file; survive the 300 s idle-session timeout; and give up on the lock after 15 min | `me:internal/migrate/migrate_test.go:*` | PASS, live |
+| R9.1 | WHEN a pod starts THE SYSTEM SHALL apply only new migrations, one starter at a time; refuse a changed or stray file; survive the 300 s idle-session timeout; and give up on the lock after 15 min. "One starter at a time" relies on a session lock, which holds only where the database connection keeps one server session: Me reaches Postgres through PgBouncer (port 6432), and Atlas pins the `cloistr` database to session pooling. | `me:internal/migrate/migrate_test.go:*` | PASS on Postgres and under session pooling. Through a test PgBouncer in TRANSACTION pooling the lock does NOT hold: two starters raced (`TestRun_ConcurrentStartersApplyEachFileOnce` failed) and a held lock did not make a starter wait. Production is safe only while `cloistr` stays in session mode (the live mode could not be read from this machine; Atlas `roles/pgbouncer/defaults/main.yml` sets it). |
 | R9.2 | WHEN a release rolls THE SYSTEM SHALL stop old pods before starting new ones | cloistr-config !204 | PASS, live |
 | R9.3 | THE SYSTEM SHALL serve `/metrics` only inside the cluster | edge rule `cloistr_edge_internal_paths` | NOT CHECKED |
 | R9.4 | Storage tenants: see `specs/fleet-storage-tenants/` | there | — |

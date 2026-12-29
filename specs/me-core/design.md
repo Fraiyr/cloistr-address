@@ -27,8 +27,8 @@ The design as built. It names the files each requirement in `requirements.md` li
 1. Check the name is available for this caller.
 2. Price it (`priceNameFor`).
 3. If the price after credits is 0, take the credits and register at once (`AtomicRegisterAddress`). The answer has no `invoice_id`, and the page goes straight to success (R4.1).
-4. Otherwise, if this buyer's open order for the name still has an invoice awaiting payment, answer with that invoice (`answerAwaitingInvoice`, R4.4).
-5. Otherwise, open an `address_orders` row that holds the applied credit.
+4. Otherwise, in one short transaction under `pg_advisory_xact_lock` (`storage.OpenOrFindOrder`), use the buyer's open order for the name if it has an invoice awaiting payment (answered by `answerAwaitingInvoice`, R4.4); wait for it if another request is still creating its invoice; or open a new order. Nothing is held across the BTCPay call, so this holds through PgBouncer in transaction pooling too (tested through PgBouncer 1.26).
+5. The new order holds the applied credit (full price if the credit was spent meanwhile).
 6. Create the BTCPay invoice (`internal/btcpay/client.go:CreateInvoice`). The "payment method unavailable" 400 is retried once, and a timeout never is (R4.10). The budget is 21 s, at 10 s per attempt (R4.11).
 7. Record the invoice id on the order.
 8. Look up the BOLT11 (`LightningPaymentRequest`, which matches both the 1.x and the 2.x method ids). Without one, answer 503 and return the credit (R4.3).
@@ -58,3 +58,12 @@ The box, account creation and the session cookies all belong to `@cloistr/ui`. R
 - **A testnet BTCPay on staging.** Ruled out: staging stays without a store. Purchases are proven up to the invoice on production with unpaid orders.
 - **Retrying a timed-out create.** A request abandoned mid-flight may already have made an invoice, and a retry could mint a second one. Only the 400, which creates nothing, is retried.
 - **A separate me-ui spec.** One spec covers both repos, because every requirement crosses them. cloistr-me-ui points here.
+
+## Connection pooling
+
+Me connects through PgBouncer on 6432. The `cloistr` database is pinned to session pooling in Atlas (`roles/pgbouncer/defaults/main.yml`), and Me depends on that twice:
+
+- **lib/pq's unnamed prepared statements.** Through transaction pooling they fail under concurrent load ("unnamed prepared statement does not exist", "bind message supplies 1 parameters, but prepared statement requires 2"), even with `max_prepared_statements` set, which tracks only named statements. `binary_parameters=yes` avoids this.
+- **The migration runner's session lock (R9.1).**
+
+The purchase lock no longer depends on it. Moving `cloistr` to transaction pooling would need `binary_parameters=yes` and a migration runner that connects around PgBouncer.

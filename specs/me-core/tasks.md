@@ -40,6 +40,9 @@ An item is done only when it is live and re-checked on the live site (card #618)
 - [ ] R6.6: the dashboard lists every address, with the main one marked.
   Blocked: being built next.
 
+- [ ] R9.1 under transaction pooling: the migration runner connects around PgBouncer, or the runner's lock is proven to hold where it runs.
+  Blocked: a ruling. Today production is in session mode and the lock holds; this only matters if `cloistr` ever moves to transaction pooling.
+
 ## Cleanup
 
 - [ ] Revoke the walk's test names `walk81800e` and `sandy-falcon-8239`.

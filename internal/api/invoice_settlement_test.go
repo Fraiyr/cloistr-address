@@ -45,6 +45,11 @@ type invoiceServer struct {
 	last     string
 	onCreate func() // runs once the invoice exists, before the answer
 	fail     bool   // answer the create with a 500, the invoice existing anyway
+	// noLightning: the invoice has no Lightning payment request, as BTCPay
+	// answers while its Lightning node is unavailable.
+	noLightning bool
+	// methodsFail: the payment-methods lookup answers 500.
+	methodsFail bool
 }
 
 func (f *invoiceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -70,8 +75,18 @@ func (f *invoiceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.URL.Path, "/payment-methods") {
 		id := strings.TrimSuffix(r.URL.Path, "/payment-methods")
 		inv := f.invoices[id[strings.LastIndex(id, "/")+1:]]
-		if inv == nil || inv.paidBTC == "" {
+		if f.methodsFail {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		if inv == nil || f.noLightning {
 			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		if inv.paidBTC == "" {
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"paymentMethod": "BTC-LightningNetwork", "destination": "lnbc1fake", "totalPaid": "0", "rate": "100000000.0"},
+			})
 			return
 		}
 		_ = json.NewEncoder(w).Encode([]map[string]any{
@@ -245,6 +260,56 @@ func TestInvoice_NotCreatedReturnsTheCreditOnce(t *testing.T) {
 		s.order(ctx)
 		s.wantBalance("after disconnecting", partCredit)
 	})
+}
+
+// An invoice with no Lightning payment request cannot be paid from the page,
+// which only offers Lightning. Seen live (card #618): BTCPay made the invoice
+// but returned no BOLT11, the API answered 201, and the page went blank.
+// The answer is the same retryable 503 as a Lightning timeout, with the
+// order's credit given back.
+func TestInvoice_WithoutAPaymentRequestIs503AndReturnsTheCredit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*invoiceServer)
+	}{
+		{"no Lightning method", func(f *invoiceServer) { f.noLightning = true }},
+		{"methods lookup fails", func(f *invoiceServer) { f.methodsFail = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newShop(t)
+			tc.set(s.pay)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"username":"`+s.name+`","use_credits":true}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set(auth.PubkeyContextKey, s.buyer)
+			s.h.createPurchaseInvoice(c)
+			if w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("order = %d %s, want 503", w.Code, w.Body)
+			}
+			if !strings.Contains(w.Body.String(), "Lightning is temporarily unavailable") {
+				t.Errorf("body %s does not say Lightning is unavailable", w.Body)
+			}
+			s.wantBalance("after the refused order", partCredit)
+			// If the invoice is somehow paid later, it still settles once.
+			s.mustDeliver(btcpay.EventInvoiceExpired)
+			s.wantBalance("after that invoice expired", partCredit)
+		})
+	}
+}
+
+// An ordinary order answers with the Lightning payment request to show.
+func TestInvoice_AnswersWithThePaymentRequest(t *testing.T) {
+	s := newShop(t)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"username":"`+s.name+`","use_credits":true}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(auth.PubkeyContextKey, s.buyer)
+	s.h.createPurchaseInvoice(c)
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"payment_request":"lnbc1fake"`) {
+		t.Fatalf("order = %d %s, want 201 with the payment request", w.Code, w.Body)
+	}
 }
 
 func TestInvoice_SettledGivesTheNameOnce(t *testing.T) {

@@ -1,8 +1,14 @@
 package btcpay
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/config"
 )
 
 // The exact shape BTCPay 2.4.3 returned on 2026-12-29 for an invoice that
@@ -37,5 +43,19 @@ func TestLightningPaymentRequest(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// PaidSats names the method it could not read, under BTCPay 2.x's id too;
+// it printed a blank name there.
+func TestPaidSats_NamesTheMethodOnBTCPay2x(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"paymentMethodId":"BTC-LN","totalPaid":"not-a-number","rate":"100000000"}]`))
+	}))
+	defer srv.Close()
+	c := NewClient(config.BTCPayConfig{URL: srv.URL, APIKey: "k", StoreID: "s"})
+	_, err := c.PaidSats(context.Background(), "inv1")
+	if err == nil || !strings.Contains(err.Error(), "payment method BTC-LN:") {
+		t.Fatalf("err = %v, want it to name BTC-LN", err)
 	}
 }

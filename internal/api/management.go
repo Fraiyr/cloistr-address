@@ -412,7 +412,7 @@ func (h *Handler) transferAddress(c *gin.Context) {
 
 	// Check transfer cooldown (7 days)
 	if address.LastTransferAt != nil {
-		cooldownEnd := address.LastTransferAt.AddDate(0, 0, 7)
+		cooldownEnd := address.LastTransferAt.UTC().AddDate(0, 0, 7)
 		if cooldownEnd.After(timeNow()) {
 			c.JSON(http.StatusTooEarly, gin.H{
 				"error":         "Transfer cooldown active",

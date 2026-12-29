@@ -177,7 +177,8 @@ func (s *Storage) GetPrimaryAddressByPubkey(ctx context.Context, pubkey string) 
 	addr := &Address{}
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, username, domain, pubkey, active, verified, is_primary, nip05_active,
-		       display_name, created_at, updated_at, expires_at, grace_period_ends, ban_reason
+		       display_name, created_at, updated_at, expires_at, grace_period_ends, ban_reason,
+		       last_transfer_at
 		FROM addresses
 		WHERE pubkey = $1 AND active = true AND is_primary = true
 	`, pubkey).Scan(
@@ -185,6 +186,7 @@ func (s *Storage) GetPrimaryAddressByPubkey(ctx context.Context, pubkey string) 
 		&addr.Active, &addr.Verified, &addr.IsPrimary, &addr.NIP05Active,
 		&addr.DisplayName, &addr.CreatedAt, &addr.UpdatedAt,
 		&addr.ExpiresAt, &addr.GracePeriodEnds, &addr.BanReason,
+		&addr.LastTransferAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil

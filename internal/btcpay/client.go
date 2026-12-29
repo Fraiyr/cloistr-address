@@ -227,6 +227,9 @@ const RouteTimeout = 30 * time.Second
 // paymentMethodsTimeout bounds the follow-up lookup of the BOLT11.
 const paymentMethodsTimeout = 6 * time.Second
 
+// AwaitingInvoiceTimeout: placeholder (tests first).
+const AwaitingInvoiceTimeout = 10 * time.Second
+
 // PurchaseCallBudget is the longest a purchase spends talking to BTCPay:
 // the create (with its retry) and the payment-methods lookup.
 const PurchaseCallBudget = invoiceBudget + paymentMethodsTimeout

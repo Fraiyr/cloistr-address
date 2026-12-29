@@ -57,3 +57,15 @@ func TestBudget_FitsTheMeasuredSlowPurchase(t *testing.T) {
 		t.Errorf("PurchaseCallBudget %s != create %s + methods %s", PurchaseCallBudget, invoiceBudget, paymentMethodsTimeout)
 	}
 }
+
+// !71 looks up a buyer's awaiting invoice before a new purchase; that lookup
+// is part of the purchase's time with BTCPay (cloistr-pr on !71).
+func TestBudget_CountsTheAwaitingInvoiceLookup(t *testing.T) {
+	if PurchaseCallBudget != AwaitingInvoiceTimeout+invoiceBudget+paymentMethodsTimeout {
+		t.Errorf("PurchaseCallBudget %s != awaiting lookup %s + create %s + methods %s",
+			PurchaseCallBudget, AwaitingInvoiceTimeout, invoiceBudget, paymentMethodsTimeout)
+	}
+	if PurchaseCallBudget > RouteTimeout-2*time.Second {
+		t.Errorf("PurchaseCallBudget %s leaves under 2 s inside the %s route", PurchaseCallBudget, RouteTimeout)
+	}
+}

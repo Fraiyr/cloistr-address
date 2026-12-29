@@ -35,7 +35,8 @@ An item is done only when it is live and re-checked on the live site (card #618)
 - [ ] R6.4: "No Address Found" links to /register.
 - [ ] R6.5, R10.4: plain-word errors on the dashboard.
 - [ ] R10.3: Lookup shows "could not reach" separately from "not found".
-- [ ] R1.3: nostr.json honours `nip05_active`.
+- [x] R1.3: rewritten per the ruling of 2026-12-29; every active address answers.
+  Evidence: `go test -run TestNIP05_ ./internal/api/` PASS for both tests (branch test/nip05-every-active-address); the log showed the second address with nip05_active false.
 - [ ] Test gaps: R1.1, R1.2, R1.4, R5.1, R8.4 (server); R2.5, R6.1 (ui page tests).
 
 ## Cleanup

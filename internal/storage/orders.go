@@ -399,23 +399,51 @@ func (s *Storage) OpenInvoicedOrders(ctx context.Context, minAge, maxAge time.Du
 	return out, rows.Err()
 }
 
+// AwaitingOrder is a buyer's open, invoiced order for a name.
+type AwaitingOrder struct {
+	OrderID, InvoiceID string
+	CreditSats         int64 // credit the order still holds (0 once returned)
+}
+
 // AwaitingOrderInvoice returns the newest open order of pubkey for username
-// that has an invoice and opened within the last `within`, or empty strings.
+// that has an invoice and opened within the last `within`, or nil.
 // A repeat purchase of the name returns that invoice rather than minting a
 // second one, so one purchase cannot leave two payable invoices.
-func (s *Storage) AwaitingOrderInvoice(ctx context.Context, pubkey, username string, within time.Duration) (orderID, invoiceID string, err error) {
-	err = s.db.QueryRowContext(ctx, `
-		SELECT order_id, invoice_id FROM address_orders
+func (s *Storage) AwaitingOrderInvoice(ctx context.Context, pubkey, username string, within time.Duration) (*AwaitingOrder, error) {
+	var o AwaitingOrder
+	err := s.db.QueryRowContext(ctx, `
+		SELECT order_id, invoice_id, CASE WHEN credit_held THEN credit_sats ELSE 0 END
+		FROM address_orders
 		WHERE pubkey = $1 AND username = $2 AND outcome = 'open' AND invoice_id IS NOT NULL
 		  AND created_at > NOW() - make_interval(secs => $3)
 		ORDER BY created_at DESC, order_id DESC
 		LIMIT 1
-	`, pubkey, username, within.Seconds()).Scan(&orderID, &invoiceID)
+	`, pubkey, username, within.Seconds()).Scan(&o.OrderID, &o.InvoiceID, &o.CreditSats)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("failed to find an awaiting order: %w", err)
+		return nil, fmt.Errorf("failed to find an awaiting order: %w", err)
 	}
-	return orderID, invoiceID, nil
+	return &o, nil
+}
+
+// LockPurchase serialises purchases of one name by one buyer: a double press
+// or two tabs must make one order and one invoice. It holds a session
+// advisory lock on its own connection until unlock is called; a second
+// request waits (bounded by ctx), then finds the first one's invoice.
+func (s *Storage) LockPurchase(ctx context.Context, pubkey, username string) (unlock func(), err error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("purchase lock: %w", err)
+	}
+	key := pubkey + ":" + username
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('cloistr-me purchase'), hashtext($1))`, key); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("purchase lock: %w", err)
+	}
+	return func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('cloistr-me purchase'), hashtext($1))`, key)
+		_ = conn.Close()
+	}, nil
 }

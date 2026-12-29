@@ -74,7 +74,7 @@ type Invoice struct {
 type InvoicePaymentMethod struct {
 	PaymentMethodID   string `json:"paymentMethodId"` // BTCPay 2.x, e.g. "BTC-LN"
 	PaymentMethod     string `json:"paymentMethod"`   // BTCPay 1.x, e.g. "BTC-LightningNetwork"
-	Destination       string `json:"destination"` // BOLT11 invoice for Lightning
+	Destination       string `json:"destination"`     // BOLT11 invoice for Lightning
 	PaymentLink       string `json:"paymentLink"`
 	Rate              string `json:"rate"`
 	PaymentMethodPaid string `json:"paymentMethodPaid"`
@@ -201,13 +201,13 @@ func (c *Client) IsConfigured() bool {
 // BTCPay's own Lightning reply budget is 5s. On 2026-12-29, during a storage
 // stall, LND missed that 5s, BTCPay answered the "payment method unavailable"
 // 400, and the slowest purchase that still succeeded took 14.3s (card #618).
-// So an attempt may take 10s (a 9.3s success after a 5s 400), one retry is
+// So an attempt may take 9.5s (a 9.3s success after a 5s 400), one retry is
 // made, and invoiceBudget fits a slow 400 plus a whole retry. With the
 // payment-methods lookup the whole call stays inside the 30s route
 // (PurchaseCallBudget, checked by TestBudget_FitsTheMeasuredSlowPurchase).
 const (
-	invoiceBudget      = 21 * time.Second
-	perAttemptTimeout  = 10 * time.Second
+	invoiceBudget      = 19500 * time.Millisecond
+	perAttemptTimeout  = 9500 * time.Millisecond
 	transientRetryWait = 500 * time.Millisecond
 
 	// Hard cap on attempts, independent of the clock.
@@ -225,14 +225,16 @@ const (
 const RouteTimeout = 30 * time.Second
 
 // paymentMethodsTimeout bounds the follow-up lookup of the BOLT11.
-const paymentMethodsTimeout = 6 * time.Second
+const paymentMethodsTimeout = 5 * time.Second
 
-// AwaitingInvoiceTimeout: placeholder (tests first).
-const AwaitingInvoiceTimeout = 10 * time.Second
+// AwaitingInvoiceTimeout bounds the look at a buyer's awaiting invoice
+// (status and payment request) before a new purchase (!71). Two quick reads.
+const AwaitingInvoiceTimeout = 3 * time.Second
 
 // PurchaseCallBudget is the longest a purchase spends talking to BTCPay:
-// the create (with its retry) and the payment-methods lookup.
-const PurchaseCallBudget = invoiceBudget + paymentMethodsTimeout
+// the look at an awaiting invoice, the create (with its retry) and the
+// payment-methods lookup.
+const PurchaseCallBudget = AwaitingInvoiceTimeout + invoiceBudget + paymentMethodsTimeout
 
 // ErrPaymentMethodUnavailable is BTCPay refusing to build the Lightning payment
 // method because LND did not answer in time.

@@ -50,6 +50,7 @@ type invoiceServer struct {
 	noLightning bool
 	// methodsFail: the payment-methods lookup answers 500.
 	methodsFail bool
+	creates     int // invoices created
 }
 
 func (f *invoiceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +63,7 @@ func (f *invoiceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		f.invoices[f.last] = &fakeInvoice{amount: req.Amount, status: "New", metadata: req.Metadata}
+		f.creates++
 		if f.onCreate != nil {
 			f.onCreate()
 		}

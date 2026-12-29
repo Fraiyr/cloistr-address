@@ -358,15 +358,20 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 	}
 
 	// Get payment methods to retrieve BOLT11 invoice
-	var paymentRequest string
 	steps.mark("record_invoice")
 	methods, err := h.btcpay.GetInvoicePaymentMethods(ctx, invoice.ID)
 	steps.mark("payment_methods")
 	if err != nil {
-		slog.Warn("failed to get payment methods", "invoice_id", invoice.ID, "error", err)
-	} else {
-		paymentRequest = btcpay.LightningPaymentRequest(methods)
+		// Same answer as a missing payment request, but logged as what it is.
+		slog.Error("failed to get the invoice's payment methods", append([]any{
+			"username", username, "invoice_id", invoice.ID, "order_id", orderID, "error", err,
+		}, steps.attrs()...)...)
+		h.returnOrderCredit(context.WithoutCancel(ctx), orderID)
+		writeInvoiceError(c, fmt.Errorf("invoice %s payment methods: %w: %w",
+			invoice.ID, btcpay.ErrPaymentMethodUnavailable, err))
+		return
 	}
+	paymentRequest := btcpay.LightningPaymentRequest(methods)
 	// The page can only take a Lightning payment. Without a payment request
 	// there is nothing to pay, so this is the same retryable 503 as a
 	// Lightning timeout, with the credit given back. The invoice stays with

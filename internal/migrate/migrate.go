@@ -39,6 +39,9 @@ var ErrLockTimeout = errors.New("timed out waiting for the migration lock")
 // is neither *_up.sql nor *_down.sql: the runner would silently skip it.
 var ErrStrayFile = errors.New("migrations folder has a .sql file the runner does not run")
 
+// ErrLockNotPinned: placeholder (tests first).
+var ErrLockNotPinned = errors.New("migration lock is not held by one database session")
+
 // DefaultLockTimeout is how long a starter waits for another to finish.
 const DefaultLockTimeout = 15 * time.Minute
 

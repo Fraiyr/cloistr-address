@@ -289,6 +289,12 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 		return
 	}
 
+	// One purchase, one payable invoice: if this buyer's earlier order for
+	// the name still awaits payment, answer with that invoice.
+	if h.answerAwaitingInvoice(c, pubkey, username) {
+		return
+	}
+
 	// Open the order, taking the applied credit for it. The order row is how
 	// the webhook gives that credit back if the invoice goes unpaid, and how
 	// it settles the order once however often BTCPay delivers. If the credit
@@ -501,4 +507,54 @@ func (h *Handler) autoConfigureLightning(ctx context.Context, addressID int64, o
 		"username", username,
 		"lightning_address", *lnAddress,
 	)
+}
+
+// answerAwaitingInvoice answers a repeat purchase with the buyer's invoice
+// for the name that still awaits payment, and reports whether it answered.
+// An invoice already paid and being confirmed answers 409 instead: a second
+// invoice would take the money twice. An expired or invalid one is left to
+// its webhook, and the purchase goes ahead with a new order.
+func (h *Handler) answerAwaitingInvoice(c *gin.Context, pubkey, username string) bool {
+	ctx := c.Request.Context()
+	orderID, invoiceID, err := h.store.AwaitingOrderInvoice(ctx, pubkey, username, btcpay.InvoiceExpirationMinutes*time.Minute)
+	if err != nil {
+		slog.Error("failed to look for an awaiting order", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
+		return true
+	}
+	if invoiceID == "" {
+		return false
+	}
+	invoice, err := h.btcpay.GetInvoice(ctx, invoiceID)
+	if err != nil {
+		slog.Error("failed to look up the awaiting invoice", "invoice_id", invoiceID, "order_id", orderID, "error", err)
+		writeInvoiceError(c, fmt.Errorf("look up awaiting invoice %s: %w: %w", invoiceID, btcpay.ErrPaymentMethodUnavailable, err))
+		return true
+	}
+	switch invoice.Status {
+	case btcpay.StatusNew:
+		methods, err := h.btcpay.GetInvoicePaymentMethods(ctx, invoiceID)
+		pr := ""
+		if err == nil {
+			pr = btcpay.LightningPaymentRequest(methods)
+		}
+		if pr == "" {
+			slog.Error("awaiting invoice has no Lightning payment request", "invoice_id", invoiceID, "order_id", orderID, "error", err)
+			writeInvoiceError(c, fmt.Errorf("awaiting invoice %s: %w", invoiceID, btcpay.ErrPaymentMethodUnavailable))
+			return true
+		}
+		slog.Info("returned the invoice still awaiting payment", "invoice_id", invoiceID, "order_id", orderID)
+		c.JSON(http.StatusCreated, PurchaseInvoiceResponse{
+			InvoiceID:      invoiceID,
+			Username:       username,
+			AmountSats:     int64(invoice.Amount),
+			PaymentRequest: pr,
+			ExpiresAt:      time.Unix(invoice.ExpirationTime, 0).Format(time.RFC3339),
+		})
+		return true
+	case btcpay.StatusProcessing, btcpay.StatusSettled:
+		c.JSON(http.StatusConflict, gin.H{"error": "A payment for this name is already being confirmed. It can take a few minutes."})
+		return true
+	}
+	return false
 }

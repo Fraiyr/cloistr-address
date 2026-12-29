@@ -398,3 +398,24 @@ func (s *Storage) OpenInvoicedOrders(ctx context.Context, minAge, maxAge time.Du
 	}
 	return out, rows.Err()
 }
+
+// AwaitingOrderInvoice returns the newest open order of pubkey for username
+// that has an invoice and opened within the last `within`, or empty strings.
+// A repeat purchase of the name returns that invoice rather than minting a
+// second one, so one purchase cannot leave two payable invoices.
+func (s *Storage) AwaitingOrderInvoice(ctx context.Context, pubkey, username string, within time.Duration) (orderID, invoiceID string, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		SELECT order_id, invoice_id FROM address_orders
+		WHERE pubkey = $1 AND username = $2 AND outcome = 'open' AND invoice_id IS NOT NULL
+		  AND created_at > NOW() - make_interval(secs => $3)
+		ORDER BY created_at DESC, order_id DESC
+		LIMIT 1
+	`, pubkey, username, within.Seconds()).Scan(&orderID, &invoiceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("failed to find an awaiting order: %w", err)
+	}
+	return orderID, invoiceID, nil
+}

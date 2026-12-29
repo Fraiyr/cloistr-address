@@ -61,3 +61,19 @@ func TestInvoice_LogsStepsWhenThereIsNoPaymentRequest(t *testing.T) {
 		}
 	}
 }
+
+// A failed payment-methods lookup logs that failure and its error, not "no
+// Lightning payment request" (cloistr-pr on !70).
+func TestInvoice_LogsTheLookupErrorWhenPaymentMethodsFail(t *testing.T) {
+	s := newShop(t)
+	s.pay.methodsFail = true
+	buf := captureLogs(t)
+	s.order(context.Background())
+	line := logLine(t, buf, "failed to get the invoice's payment methods")
+	if e, _ := line["error"].(string); !strings.Contains(e, "500") {
+		t.Errorf("log line error = %q, want the lookup's error", e)
+	}
+	if strings.Contains(buf.String(), "invoice has no Lightning payment request") {
+		t.Errorf("a failed lookup was logged as a missing payment request:\n%s", buf)
+	}
+}

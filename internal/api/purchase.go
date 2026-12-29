@@ -134,6 +134,7 @@ func (h *Handler) getPurchaseQuote(c *gin.Context) {
 // Race-based: First payment to complete wins the registration
 // POST /api/v1/purchase/invoice
 func (h *Handler) createPurchaseInvoice(c *gin.Context) {
+	steps := newStepTimer()
 	ctx := c.Request.Context()
 	pubkey := auth.GetPubkey(c)
 
@@ -162,6 +163,7 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 
 	// Check availability (informational - race may still occur)
 	available, err := h.store.IsUsernameAvailableFor(ctx, username, pubkey)
+	steps.mark("availability")
 	if err != nil {
 		slog.Error("failed to check username", "username", username, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
@@ -176,6 +178,7 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 	// account is free, later ones are not. Charging off the length-only tier
 	// here would hand out unlimited free names no matter what the quote said.
 	priced, err := h.priceNameFor(ctx, username, pubkey)
+	steps.mark("price")
 	if err != nil {
 		slog.Error("failed to price name", "username", username, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
@@ -259,11 +262,12 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 			return
 		}
 
-		slog.Info("registered address via credits",
+		steps.mark("register")
+		slog.Info("registered address via credits", append([]any{
 			"username", username,
 			"pubkey", pubkey,
 			"credits_used", creditsApplied,
-		)
+		}, steps.attrs()...)...)
 
 		// Auto-configure Lightning proxy if the caller provided an address.
 		h.autoConfigureLightning(ctx, addr.ID, pubkey, req.LightningAddress, username)
@@ -324,14 +328,16 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 		metadata[MetaLightningAddress] = *req.LightningAddress
 	}
 
+	steps.mark("credits_and_order")
 	invoice, err := h.btcpay.CreateInvoice(ctx, finalPrice, metadata)
+	steps.mark("create_invoice")
 	if err != nil {
-		slog.Error("failed to create BTCPay invoice",
+		slog.Error("failed to create BTCPay invoice", append([]any{
 			"username", username,
 			"pubkey", pubkey,
 			"amount", finalPrice,
 			"error", err,
-		)
+		}, steps.attrs()...)...)
 		// Give the credit back, even if the buyer has gone: BTCPay may have
 		// made the invoice anyway, and if it is ever paid the webhook settles
 		// the order then.
@@ -353,7 +359,9 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 
 	// Get payment methods to retrieve BOLT11 invoice
 	var paymentRequest string
+	steps.mark("record_invoice")
 	methods, err := h.btcpay.GetInvoicePaymentMethods(ctx, invoice.ID)
+	steps.mark("payment_methods")
 	if err != nil {
 		slog.Warn("failed to get payment methods", "invoice_id", invoice.ID, "error", err)
 	} else {
@@ -364,21 +372,22 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 	// Lightning timeout, with the credit given back. The invoice stays with
 	// BTCPay; if it is ever paid, the webhook settles the order then.
 	if paymentRequest == "" {
-		slog.Error("invoice has no Lightning payment request",
-			"username", username, "invoice_id", invoice.ID, "order_id", orderID, "payment_methods", len(methods))
+		slog.Error("invoice has no Lightning payment request", append([]any{
+			"username", username, "invoice_id", invoice.ID, "order_id", orderID, "payment_methods", len(methods),
+		}, steps.attrs()...)...)
 		h.returnOrderCredit(context.WithoutCancel(ctx), orderID)
 		writeInvoiceError(c, fmt.Errorf("invoice %s has no Lightning payment request: %w",
 			invoice.ID, btcpay.ErrPaymentMethodUnavailable))
 		return
 	}
 
-	slog.Info("created BTCPay invoice",
+	slog.Info("created BTCPay invoice", append([]any{
 		"username", username,
 		"pubkey", pubkey,
 		"amount_sats", finalPrice,
 		"credits_applied", creditsApplied,
 		"invoice_id", invoice.ID,
-	)
+	}, steps.attrs()...)...)
 
 	response := PurchaseInvoiceResponse{
 		InvoiceID:      invoice.ID,

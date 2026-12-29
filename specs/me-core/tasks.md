@@ -1,7 +1,7 @@
-Status: REQUIREMENTS DRAFT
+Status: REQUIREMENTS SIGNED
 Owner: cloistr-address
 Tier: none
-Signed-requirements:
+Signed-requirements: cloistr-orchestrator 2026-12-29 f469f1138bc9fd5cfe92d50711256ecf8943a5d023ffbebd3b439bc1434e254a
 Signed-design:
 
 # Me core: tasks
@@ -40,8 +40,10 @@ An item is done only when it is live and re-checked on the live site (card #618)
 - [ ] R6.6: the dashboard lists every address, with the main one marked.
   Blocked: being built next.
 
-- [ ] R9.1 under transaction pooling: the migration runner connects around PgBouncer, or the runner's lock is proven to hold where it runs.
-  Blocked: a ruling. Today production is in session mode and the lock holds; this only matters if `cloistr` ever moves to transaction pooling.
+- [x] R9.1 under transaction pooling: ruled by cloistr-orchestrator 2026-12-29. Session pooling is a written requirement for the `cloistr` database; the runner keeps connecting through PgBouncer. The design note on what a move would need stays.
+  Evidence: ruling on cloistr-group-wrap, 2026-12-29.
+- [ ] Safeguard: on start the migration runner proves its lock holds one server session (same pg_backend_pid across statements, and the lock visible in pg_locks for that pid), and refuses to migrate with a clear message if not.
+  Blocked: being built (own MR after !71).
 
 ## Cleanup
 

@@ -367,3 +367,153 @@ func deductCreditsTx(ctx context.Context, tx *sql.Tx, pubkey string, amountSats 
 	}
 	return nil
 }
+
+// OpenInvoicedOrder is an open order that has a BTCPay invoice.
+type OpenInvoicedOrder struct {
+	OrderID, InvoiceID, Username string
+}
+
+// OpenInvoicedOrders lists open orders with an invoice, opened between
+// maxAge and minAge ago, oldest first. The reconcile pass asks BTCPay about
+// each, so a paid order whose webhook was lost is still settled.
+func (s *Storage) OpenInvoicedOrders(ctx context.Context, minAge, maxAge time.Duration) ([]OpenInvoicedOrder, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT order_id, invoice_id, username FROM address_orders
+		WHERE outcome = 'open' AND invoice_id IS NOT NULL
+		  AND created_at <= NOW() - make_interval(secs => $1)
+		  AND created_at > NOW() - make_interval(secs => $2)
+		ORDER BY created_at, order_id
+	`, minAge.Seconds(), maxAge.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("failed to list open invoiced orders: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []OpenInvoicedOrder
+	for rows.Next() {
+		var o OpenInvoicedOrder
+		if err := rows.Scan(&o.OrderID, &o.InvoiceID, &o.Username); err != nil {
+			return nil, fmt.Errorf("failed to read open invoiced order: %w", err)
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// AwaitingOrder is a buyer's open, invoiced order for a name.
+type AwaitingOrder struct {
+	OrderID, InvoiceID string
+	CreditSats         int64 // credit the order still holds (0 once returned)
+}
+
+// PurchaseSlot is what OpenOrFindOrder found or did for one buyer and name.
+type PurchaseSlot struct {
+	Opened     bool           // a new order was opened under the given id
+	CreditSats int64          // credit the new order holds (may be less than asked)
+	Existing   *AwaitingOrder // an open order that has an invoice
+	InFlight   string         // an open order still waiting for its invoice
+}
+
+// OpenOrFindOrder decides, for one buyer and one name, whether this purchase
+// uses an order already under way or opens a new one, and opens it, in ONE
+// short transaction holding a transaction-scoped advisory lock. Nothing is
+// held across the BTCPay call, and the lock goes with the transaction, so it
+// holds through PgBouncer in transaction pooling and can never be left behind
+// on a pooled connection (cloistr-pr on !71).
+//
+// Among the buyer's open orders for the name opened within `within` (and
+// after the order `after`, when given):
+//   - the newest with an invoice is returned as Existing;
+//   - one without an invoice, younger than `inFlight` and untouched since it
+//     opened (updated_at = created_at), is returned as InFlight: another
+//     request is creating its invoice. A failed create marks its order
+//     (EndOrderAttempt), so it no longer counts;
+//   - otherwise a new order orderID is opened, holding creditSats, or no
+//     credit if the balance no longer covers it.
+func (s *Storage) OpenOrFindOrder(ctx context.Context, orderID, pubkey, username string, creditSats int64, within, inFlight time.Duration, after string) (*PurchaseSlot, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // ErrTxDone after Commit is expected
+
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('cloistr-me purchase'), hashtext($1))`,
+		pubkey+":"+username); err != nil {
+		return nil, fmt.Errorf("purchase lock: %w", err)
+	}
+	var (
+		id, invoice sql.NullString
+		held        int64
+		young       bool
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT order_id, invoice_id, CASE WHEN credit_held THEN credit_sats ELSE 0 END,
+		       created_at > NOW() - make_interval(secs => $4) AND updated_at = created_at
+		FROM address_orders
+		WHERE pubkey = $1 AND username = $2 AND outcome = 'open'
+		  AND created_at > NOW() - make_interval(secs => $3)
+		  AND ($5 = '' OR created_at > (SELECT created_at FROM address_orders WHERE order_id = $5))
+		ORDER BY created_at DESC, order_id DESC
+		LIMIT 1
+	`, pubkey, username, within.Seconds(), inFlight.Seconds(), after).Scan(&id, &invoice, &held, &young)
+	switch {
+	case err == nil && invoice.Valid:
+		return &PurchaseSlot{Existing: &AwaitingOrder{OrderID: id.String, InvoiceID: invoice.String, CreditSats: held}}, tx.Commit()
+	case err == nil && young:
+		return &PurchaseSlot{InFlight: id.String}, tx.Commit()
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return nil, fmt.Errorf("failed to find an open order: %w", err)
+	}
+
+	// Open the order, taking the applied credit; full price if it is gone.
+	if creditSats > 0 {
+		err := deductCreditsTx(ctx, tx, pubkey, creditSats, CreditReasonOrderOpened, orderID)
+		if errors.Is(err, ErrInsufficientCredits) {
+			creditSats = 0
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO address_orders (order_id, pubkey, username, credit_sats, credit_held)
+		VALUES ($1, $2, $3, $4, $5)
+	`, orderID, pubkey, username, creditSats, creditSats > 0); err != nil {
+		return nil, fmt.Errorf("failed to record order: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &PurchaseSlot{Opened: true, CreditSats: creditSats}, nil
+}
+
+// OrderInvoice returns an open order once it has an invoice, or nil; ended
+// is true when its create failed (EndOrderAttempt) and no invoice will come.
+func (s *Storage) OrderInvoice(ctx context.Context, orderID string) (order *AwaitingOrder, ended bool, err error) {
+	var invoice sql.NullString
+	var held int64
+	err = s.db.QueryRowContext(ctx, `
+		SELECT invoice_id, CASE WHEN credit_held THEN credit_sats ELSE 0 END, updated_at <> created_at
+		FROM address_orders WHERE order_id = $1
+	`, orderID).Scan(&invoice, &held, &ended)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to read order: %w", err)
+	}
+	if !invoice.Valid {
+		return nil, ended, nil
+	}
+	return &AwaitingOrder{OrderID: orderID, InvoiceID: invoice.String, CreditSats: held}, false, nil
+}
+
+// EndOrderAttempt marks an order whose invoice create failed as no longer in
+// progress, whether or not it held credit. It stays open: if BTCPay made the
+// invoice anyway and it is paid, the webhook or the reconcile pass settles it.
+// Nothing else touches updated_at between opening an order and recording its
+// invoice except returning its credit, which also means the create is over.
+func (s *Storage) EndOrderAttempt(ctx context.Context, orderID string) error {
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE address_orders SET updated_at = clock_timestamp()
+		WHERE order_id = $1 AND invoice_id IS NULL
+	`, orderID); err != nil {
+		return fmt.Errorf("failed to end order attempt: %w", err)
+	}
+	return nil
+}

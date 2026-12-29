@@ -50,6 +50,7 @@ type invoiceServer struct {
 	noLightning bool
 	// methodsFail: the payment-methods lookup answers 500.
 	methodsFail bool
+	creates     int // invoices created
 }
 
 func (f *invoiceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -62,6 +63,7 @@ func (f *invoiceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		f.invoices[f.last] = &fakeInvoice{amount: req.Amount, status: "New", metadata: req.Metadata}
+		f.creates++
 		if f.onCreate != nil {
 			f.onCreate()
 		}
@@ -126,6 +128,11 @@ func newShop(t *testing.T) *shop {
 	s := &shop{T: t, h: h, db: db, pay: pay, buyer: randHex(t, 32), name: "second" + randHex(t, 6)}
 	mustExec(t, db, `INSERT INTO users (pubkey) VALUES ($1)`, s.buyer)
 	s.register("first"+randHex(t, 6), s.buyer)
+	// The test database is shared: close this buyer's open orders at the end,
+	// so a reconcile pass in a later test never meets them.
+	t.Cleanup(func() {
+		_, _ = db.Exec(`UPDATE address_orders SET outcome = 'credited' WHERE pubkey = $1 AND outcome = 'open'`, s.buyer)
+	})
 	if err := h.store.AddCredits(context.Background(), s.buyer, partCredit, "test", "test"); err != nil {
 		t.Fatal(err)
 	}

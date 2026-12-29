@@ -74,7 +74,7 @@ type Invoice struct {
 type InvoicePaymentMethod struct {
 	PaymentMethodID   string `json:"paymentMethodId"` // BTCPay 2.x, e.g. "BTC-LN"
 	PaymentMethod     string `json:"paymentMethod"`   // BTCPay 1.x, e.g. "BTC-LightningNetwork"
-	Destination       string `json:"destination"` // BOLT11 invoice for Lightning
+	Destination       string `json:"destination"`     // BOLT11 invoice for Lightning
 	PaymentLink       string `json:"paymentLink"`
 	Rate              string `json:"rate"`
 	PaymentMethodPaid string `json:"paymentMethodPaid"`
@@ -198,11 +198,16 @@ func (c *Client) IsConfigured() bool {
 // words when it does not fit.
 //
 // Sizing: a healthy create measured 1.2s–7.7s against the production store, and
-// BTCPay's own Lightning reply budget is 5s. perAttemptTimeout is generous for
-// the happy path; invoiceBudget leaves room for one retry plus the handler.
+// BTCPay's own Lightning reply budget is 5s. On 2026-12-29, during a storage
+// stall, LND missed that 5s, BTCPay answered the "payment method unavailable"
+// 400, and the slowest purchase that still succeeded took 14.3s (card #618).
+// So an attempt may take 9.5s (a 9.3s success after a 5s 400), one retry is
+// made, and invoiceBudget fits a slow 400 plus a whole retry. With the
+// payment-methods lookup the whole call stays inside the 30s route
+// (PurchaseCallBudget, checked by TestBudget_FitsTheMeasuredSlowPurchase).
 const (
-	invoiceBudget      = 15 * time.Second
-	perAttemptTimeout  = 7 * time.Second
+	invoiceBudget      = 19500 * time.Millisecond
+	perAttemptTimeout  = 9500 * time.Millisecond
 	transientRetryWait = 500 * time.Millisecond
 
 	// Hard cap on attempts, independent of the clock.
@@ -211,8 +216,25 @@ const (
 	// dozens of attempts inside the budget. A test measured 30 in 200ms. That
 	// is a retry storm aimed at a Lightning node that is already struggling —
 	// precisely the wrong response to the failure we are retrying.
-	maxInvoiceAttempts = 3
+	maxInvoiceAttempts = 2
 )
+
+// RouteTimeout is the cluster route's limit in front of Me (the OpenShift
+// router's default 30 s; the cloistr-me-api route sets no timeout). A call
+// that runs past it reaches the buyer as a gateway error, not Me's answer.
+const RouteTimeout = 30 * time.Second
+
+// paymentMethodsTimeout bounds the follow-up lookup of the BOLT11.
+const paymentMethodsTimeout = 5 * time.Second
+
+// AwaitingInvoiceTimeout bounds the look at a buyer's awaiting invoice
+// (status and payment request) before a new purchase (!71). Two quick reads.
+const AwaitingInvoiceTimeout = 3 * time.Second
+
+// PurchaseCallBudget is the longest a purchase spends talking to BTCPay:
+// the look at an awaiting invoice, the create (with its retry) and the
+// payment-methods lookup.
+const PurchaseCallBudget = AwaitingInvoiceTimeout + invoiceBudget + paymentMethodsTimeout
 
 // ErrPaymentMethodUnavailable is BTCPay refusing to build the Lightning payment
 // method because LND did not answer in time.
@@ -392,7 +414,7 @@ func (c *Client) GetInvoice(ctx context.Context, invoiceID string) (*Invoice, er
 
 // GetInvoicePaymentMethods retrieves payment methods for an invoice (includes BOLT11)
 func (c *Client) GetInvoicePaymentMethods(ctx context.Context, invoiceID string) ([]InvoicePaymentMethod, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.attemptTimeout)
+	ctx, cancel := context.WithTimeout(ctx, paymentMethodsTimeout)
 	defer cancel()
 
 	url := fmt.Sprintf("%s/api/v1/stores/%s/invoices/%s/payment-methods", c.baseURL, c.storeID, invoiceID)

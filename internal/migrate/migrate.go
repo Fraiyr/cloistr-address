@@ -39,7 +39,11 @@ var ErrLockTimeout = errors.New("timed out waiting for the migration lock")
 // is neither *_up.sql nor *_down.sql: the runner would silently skip it.
 var ErrStrayFile = errors.New("migrations folder has a .sql file the runner does not run")
 
-// ErrLockNotPinned: placeholder (tests first).
+// ErrLockNotPinned is returned when the migration lock is not held by one
+// database session: the connection is pooled per transaction (PgBouncer
+// pool_mode=transaction), so the session lock does not keep a second starter
+// out. Nothing is applied then. Session pooling for the cloistr database is a
+// written requirement (spec me-core R9.1, ruling 2026-12-29).
 var ErrLockNotPinned = errors.New("migration lock is not held by one database session")
 
 // DefaultLockTimeout is how long a starter waits for another to finish.
@@ -150,6 +154,9 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	defer func() {
 		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, key)
 	}()
+	if err := lockPinned(ctx, conn, key); err != nil {
+		return nil, err
+	}
 	slog.Info("migration lock taken", "waited_ms", time.Since(waitStart).Milliseconds())
 
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf(`
@@ -256,4 +263,38 @@ func PSQL(conninfo string, extraEnv ...string) func(ctx context.Context, path st
 		}
 		return nil
 	}
+}
+
+// pinProbes is how many statements lockPinned asks. Under transaction
+// pooling a busy pool moves the session between server connections; a quiet
+// one may not, so this check is a safeguard that catches the move when it
+// shows, not a proof of session pooling.
+const pinProbes = 5
+
+// lockPinned checks that the session lock just taken is held by the server
+// session answering this connection, across several statements: the same
+// backend every time, and the lock in pg_locks for it.
+func lockPinned(ctx context.Context, conn *sql.Conn, key int64) error {
+	first := 0
+	for i := 0; i < pinProbes; i++ {
+		var pid int
+		var held bool
+		if err := conn.QueryRowContext(ctx, `
+			SELECT pg_backend_pid(), EXISTS (
+				SELECT 1 FROM pg_locks
+				WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid()
+				  AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = $1)
+		`, key).Scan(&pid, &held); err != nil {
+			return fmt.Errorf("check migration lock: %w", err)
+		}
+		if i == 0 {
+			first = pid
+		}
+		if pid != first || !held {
+			return fmt.Errorf("%w: statement %d ran on server session %d (first was %d, lock held there: %v); "+
+				"the database connection is pooled per transaction, so two starters could migrate at once. "+
+				"Use session pooling for this database (spec me-core R9.1)", ErrLockNotPinned, i+1, pid, first, held)
+		}
+	}
+	return nil
 }

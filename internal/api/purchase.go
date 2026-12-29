@@ -318,7 +318,13 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 		if slot.InFlight != "" {
 			// Another request (a double press, a second tab) is creating
 			// this name's invoice: wait for it rather than make a second.
-			existing = h.waitForOrderInvoice(ctx, slot.InFlight)
+			var ended bool
+			existing, ended = h.waitForOrderInvoice(ctx, slot.InFlight)
+			if ended && attempt < 3 {
+				// Its create failed: go past it and open our own order.
+				after = slot.InFlight
+				continue
+			}
 			if existing == nil {
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "A purchase of this name is already being set up. Please try again in a moment.", "retries": true})
 				return
@@ -365,6 +371,11 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 		// made the invoice anyway, and if it is ever paid the webhook settles
 		// the order then.
 		h.returnOrderCredit(context.WithoutCancel(ctx), orderID)
+		// No invoice will come for this order: a press right after must not
+		// wait for it.
+		if err := h.store.EndOrderAttempt(context.WithoutCancel(ctx), orderID); err != nil {
+			slog.Error("failed to end order attempt", "order_id", orderID, "error", err)
+		}
 		// Distinguish "the Lightning backend is having a moment" from "this
 		// request was wrong". The first is transient, retrying genuinely works,
 		// and 500 tells the user nothing they can act on. It is reported as 503
@@ -583,20 +594,21 @@ func (h *Handler) answerAwaitingInvoice(c *gin.Context, order *storage.AwaitingO
 const inFlightOrderAge = btcpay.PurchaseCallBudget + 5*time.Second
 
 // waitForOrderInvoice waits for another request to record its order's
-// invoice, as long as a create can take, and returns it, or nil.
-func (h *Handler) waitForOrderInvoice(ctx context.Context, orderID string) *storage.AwaitingOrder {
+// invoice, as long as a create can take, and returns it; ended is true as
+// soon as that request's create failed.
+func (h *Handler) waitForOrderInvoice(ctx context.Context, orderID string) (order *storage.AwaitingOrder, ended bool) {
 	deadline := time.Now().Add(btcpay.PurchaseCallBudget - btcpay.AwaitingInvoiceTimeout)
 	for {
-		o, err := h.store.OrderInvoice(ctx, orderID)
-		if err == nil && o != nil {
-			return o
+		o, ended, err := h.store.OrderInvoice(ctx, orderID)
+		if err == nil && (o != nil || ended) {
+			return o, ended
 		}
 		if time.Now().After(deadline) {
-			return nil
+			return nil, false
 		}
 		select {
 		case <-ctx.Done():
-			return nil
+			return nil, false
 		case <-time.After(200 * time.Millisecond):
 		}
 	}

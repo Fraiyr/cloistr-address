@@ -35,7 +35,12 @@ An item is done only when it is live and re-checked on the live site (card #618)
   Blocked: the git release hold, then a live re-check.
 - [x] R1.3: rewritten per the ruling of 2026-12-29; every active address answers.
   Evidence: `go test -run TestNIP05_ ./internal/api/` PASS for both tests (branch test/nip05-every-active-address); the log showed the second address with nip05_active false.
-- [ ] Test gaps: R1.1, R1.2, R1.4, R5.1, R8.4 (server); R2.5, R6.1 (ui page tests).
+- [x] Test gaps, server: R1.1, R1.2, R1.4, R5.1.
+  Evidence: `go test ./internal/api/` PASS for the four tests in `internal/api/core_gaps_test.go`; the live walk had passed R1.1, R1.2 and R1.4.
+- [ ] R8.4: the 7-day transfer wait was never enforced, because the primary-address lookup did not load `last_transfer_at`. Fixed; `TestTransfer_WaitsSevenDaysAfterTheLastOne` failed first (200, not 425).
+  Blocked: review and deploy, then a live re-check.
+- [ ] Test gaps, ui: R2.5, R6.1 (page tests).
+  Blocked: after the combined me-ui MR (!131) merges, since it changes the same pages.
 
 - [ ] R6.6: the dashboard lists every address, with the main one marked.
   Blocked: being built next.

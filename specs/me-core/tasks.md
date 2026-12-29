@@ -29,12 +29,10 @@ An item is done only when it is live and re-checked on the live site (card #618)
 
 ## Gaps not yet started
 
-- [ ] R7.4: withdrawal copy says it is not available.
-- [ ] R6.2: a failed credits request does not hide the dashboard.
-- [ ] R6.3: the linked key is shown as an npub.
-- [ ] R6.4: "No Address Found" links to /register.
-- [ ] R6.5, R10.4: plain-word errors on the dashboard.
-- [ ] R10.3: Lookup shows "could not reach" separately from "not found".
+- [ ] R6.2-R6.5, R7.4, R10.4: dashboard states, npub, sign-up link, plain-word errors, withdrawal copy (me-ui fix/dashboard-states, committed locally; 8 tests red, then the suite green at 110).
+  Blocked: the git release hold; push when cloistr-orchestrator releases this group, then a live re-check.
+- [ ] R10.3: Lookup names the providers it could not reach (me-ui fix/lookup-unreachable, committed locally; 3 tests red, then the suite green at 105).
+  Blocked: the git release hold, then a live re-check.
 - [x] R1.3: rewritten per the ruling of 2026-12-29; every active address answers.
   Evidence: `go test -run TestNIP05_ ./internal/api/` PASS for both tests (branch test/nip05-every-active-address); the log showed the second address with nip05_active false.
 - [ ] Test gaps: R1.1, R1.2, R1.4, R5.1, R8.4 (server); R2.5, R6.1 (ui page tests).

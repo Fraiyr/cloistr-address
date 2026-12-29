@@ -66,9 +66,14 @@ type Invoice struct {
 	Metadata             map[string]interface{} `json:"metadata"`
 }
 
-// InvoicePaymentMethod represents payment details for an invoice
+// InvoicePaymentMethod represents payment details for an invoice.
+//
+// BTCPay 2.x renamed the identifying field: it answers "paymentMethodId" with
+// "BTC-LN", where 1.x answered "paymentMethod" with "BTC-LightningNetwork".
+// Both are decoded so the BOLT11 is found whichever version is answering.
 type InvoicePaymentMethod struct {
-	PaymentMethod     string `json:"paymentMethod"`
+	PaymentMethodID   string `json:"paymentMethodId"` // BTCPay 2.x, e.g. "BTC-LN"
+	PaymentMethod     string `json:"paymentMethod"`   // BTCPay 1.x, e.g. "BTC-LightningNetwork"
 	Destination       string `json:"destination"` // BOLT11 invoice for Lightning
 	PaymentLink       string `json:"paymentLink"`
 	Rate              string `json:"rate"`
@@ -76,6 +81,33 @@ type InvoicePaymentMethod struct {
 	TotalPaid         string `json:"totalPaid"`
 	Due               string `json:"due"`
 	Amount            string `json:"amount"`
+}
+
+// IsLightning reports whether this payment method is BTC over Lightning, under
+// either BTCPay's 2.x id ("BTC-LN") or its 1.x id ("BTC-LightningNetwork").
+func (m InvoicePaymentMethod) IsLightning() bool {
+	for _, id := range []string{m.PaymentMethodID, m.PaymentMethod} {
+		switch id {
+		case "BTC-LN", "BTC-LightningNetwork":
+			return true
+		}
+	}
+	return false
+}
+
+// LightningPaymentRequest returns the BOLT11 of the first Lightning payment
+// method that carries one, or "" if there is none.
+//
+// Matching only the 1.x id is what broke purchases after the upgrade to
+// BTCPay 2.4: the invoice HAD a BOLT11, listed under "BTC-LN", and every
+// purchase answered with an empty payment request.
+func LightningPaymentRequest(methods []InvoicePaymentMethod) string {
+	for _, m := range methods {
+		if m.IsLightning() && m.Destination != "" {
+			return m.Destination
+		}
+	}
+	return ""
 }
 
 // WebhookEvent represents a webhook notification from BTCPay

@@ -367,3 +367,34 @@ func deductCreditsTx(ctx context.Context, tx *sql.Tx, pubkey string, amountSats 
 	}
 	return nil
 }
+
+// OpenInvoicedOrder is an open order that has a BTCPay invoice.
+type OpenInvoicedOrder struct {
+	OrderID, InvoiceID, Username string
+}
+
+// OpenInvoicedOrders lists open orders with an invoice, opened between
+// maxAge and minAge ago, oldest first. The reconcile pass asks BTCPay about
+// each, so a paid order whose webhook was lost is still settled.
+func (s *Storage) OpenInvoicedOrders(ctx context.Context, minAge, maxAge time.Duration) ([]OpenInvoicedOrder, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT order_id, invoice_id, username FROM address_orders
+		WHERE outcome = 'open' AND invoice_id IS NOT NULL
+		  AND created_at <= NOW() - make_interval(secs => $1)
+		  AND created_at > NOW() - make_interval(secs => $2)
+		ORDER BY created_at, order_id
+	`, minAge.Seconds(), maxAge.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("failed to list open invoiced orders: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []OpenInvoicedOrder
+	for rows.Next() {
+		var o OpenInvoicedOrder
+		if err := rows.Scan(&o.OrderID, &o.InvoiceID, &o.Username); err != nil {
+			return nil, fmt.Errorf("failed to read open invoiced order: %w", err)
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}

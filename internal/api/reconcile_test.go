@@ -19,11 +19,20 @@ import (
 // forever. The reconcile pass asks BTCPay about open orders and settles them
 // through the same once-only storage path.
 
-const window = 7 * 24 * time.Hour
+// The test database is shared, and earlier tests leave open orders whose
+// fake BTCPay is gone; each test reconciles only orders opened since it began.
+var testStarted = map[*testing.T]time.Time{}
+
+func window(t *testing.T) time.Duration { return time.Since(testStarted[t]) + 200*time.Millisecond }
+
+func newReconcileShop(t *testing.T) *shop {
+	testStarted[t] = time.Now()
+	return newShop(t)
+}
 
 func (s *shop) reconcile() ReconcileCounts {
 	s.Helper()
-	got, err := s.h.ReconcileOrders(context.Background(), 0, window)
+	got, err := s.h.ReconcileOrders(context.Background(), 0, window(s.T))
 	if err != nil {
 		s.Fatalf("reconcile: %v", err)
 	}
@@ -39,7 +48,7 @@ func (s *shop) invoiceStatus(status, additional string) *shop {
 }
 
 func TestReconcile_SettlesAPaidOrderWhoseWebhookWasLost(t *testing.T) {
-	s := newShop(t).ordered().invoiceStatus(btcpay.StatusSettled, "")
+	s := newReconcileShop(t).ordered().invoiceStatus(btcpay.StatusSettled, "")
 	got := s.reconcile()
 	s.wantOwner(s.buyer)
 	s.wantBalance("after reconcile", 0)
@@ -57,12 +66,12 @@ func TestReconcile_SettlesAPaidOrderWhoseWebhookWasLost(t *testing.T) {
 }
 
 func TestReconcile_AndTheWebhookRacingSettleOnce(t *testing.T) {
-	s := newShop(t).ordered().invoiceStatus(btcpay.StatusSettled, "")
+	s := newReconcileShop(t).ordered().invoiceStatus(btcpay.StatusSettled, "")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(2)
 		go func() { defer wg.Done(); s.deliver(btcpay.EventInvoiceSettled) }()
-		go func() { defer wg.Done(); _, _ = s.h.ReconcileOrders(context.Background(), 0, window) }()
+		go func() { defer wg.Done(); _, _ = s.h.ReconcileOrders(context.Background(), 0, window(t)) }()
 	}
 	wg.Wait()
 	s.wantOwner(s.buyer)
@@ -77,7 +86,7 @@ func TestReconcile_AndTheWebhookRacingSettleOnce(t *testing.T) {
 }
 
 func TestReconcile_ExpiredPartPaymentIsCreditedNotRegistered(t *testing.T) {
-	s := newShop(t).ordered().partlyPaid("0.000003")
+	s := newReconcileShop(t).ordered().partlyPaid("0.000003")
 	got := s.reconcile()
 	s.wantOwner("")
 	s.wantBalance("after reconcile", partCredit+300)
@@ -90,7 +99,7 @@ func TestReconcile_ExpiredPartPaymentIsCreditedNotRegistered(t *testing.T) {
 }
 
 func TestReconcile_ExpiredUnpaidReturnsTheCreditOnce(t *testing.T) {
-	s := newShop(t).ordered().invoiceStatus(btcpay.StatusExpired, "")
+	s := newReconcileShop(t).ordered().invoiceStatus(btcpay.StatusExpired, "")
 	got := s.reconcile()
 	s.wantBalance("after reconcile", partCredit)
 	if got.CreditReturned != 1 {
@@ -103,7 +112,7 @@ func TestReconcile_ExpiredUnpaidReturnsTheCreditOnce(t *testing.T) {
 }
 
 func TestReconcile_LeavesAnInvoiceStillAwaitingPayment(t *testing.T) {
-	s := newShop(t).ordered() // status New
+	s := newReconcileShop(t).ordered() // status New
 	got := s.reconcile()
 	s.wantOwner("")
 	s.wantBalance("while unpaid", 0) // the credit is still held by the order
@@ -113,8 +122,8 @@ func TestReconcile_LeavesAnInvoiceStillAwaitingPayment(t *testing.T) {
 }
 
 func TestReconcile_LeavesOrdersYoungerThanMinAge(t *testing.T) {
-	s := newShop(t).ordered().invoiceStatus(btcpay.StatusSettled, "")
-	got, err := s.h.ReconcileOrders(context.Background(), time.Hour, window)
+	s := newReconcileShop(t).ordered().invoiceStatus(btcpay.StatusSettled, "")
+	got, err := s.h.ReconcileOrders(context.Background(), time.Hour, window(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +134,7 @@ func TestReconcile_LeavesOrdersYoungerThanMinAge(t *testing.T) {
 }
 
 func TestReconcile_LogsCountsNotPubkeys(t *testing.T) {
-	s := newShop(t).ordered().invoiceStatus(btcpay.StatusSettled, "")
+	s := newReconcileShop(t).ordered().invoiceStatus(btcpay.StatusSettled, "")
 	buf := captureReconcileLogs(t)
 	s.reconcile()
 	if strings.Contains(buf.String(), s.buyer) || strings.Contains(buf.String(), s.name) {

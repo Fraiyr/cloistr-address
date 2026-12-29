@@ -289,39 +289,49 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 		return
 	}
 
-	// One purchase, one payable invoice: if this buyer's earlier order for
-	// the name still awaits payment, answer with that invoice.
-	unlock, err := h.store.LockPurchase(ctx, pubkey, username)
-	if err != nil {
-		slog.Error("failed to take the purchase lock", "error", err)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Busy, please try again", "retries": true})
-		return
-	}
-	defer unlock()
-	if h.answerAwaitingInvoice(c, pubkey, username) {
-		return
-	}
-
-	// Open the order, taking the applied credit for it. The order row is how
-	// the webhook gives that credit back if the invoice goes unpaid, and how
-	// it settles the order once however often BTCPay delivers. If the credit
-	// was spent since it was read, the order is for the full price.
+	// One purchase, one payable invoice. In one short locked transaction:
+	// use the buyer's order for this name that is under way, or open one.
 	orderID, err := newOrderID()
 	if err != nil {
 		slog.Error("failed to make order id", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
 		return
 	}
-	err = h.store.OpenAddressOrder(ctx, orderID, pubkey, username, creditsApplied)
-	if errors.Is(err, storage.ErrInsufficientCredits) {
-		creditsApplied = 0
-		finalPrice = price
-		err = h.store.OpenAddressOrder(ctx, orderID, pubkey, username, 0)
-	}
-	if err != nil {
-		slog.Error("failed to open order", "pubkey", pubkey, "username", username, "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
-		return
+	after := ""
+	for attempt := 1; ; attempt++ {
+		slot, err := h.store.OpenOrFindOrder(ctx, orderID, pubkey, username, creditsApplied,
+			btcpay.InvoiceExpirationMinutes*time.Minute, inFlightOrderAge, after)
+		if err != nil {
+			slog.Error("failed to open order", "pubkey", pubkey, "username", username, "error", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
+			return
+		}
+		if slot.Opened {
+			if slot.CreditSats < creditsApplied {
+				// The credit was spent since it was read: full price.
+				creditsApplied = 0
+				finalPrice = price
+			}
+			break
+		}
+		existing := slot.Existing
+		if slot.InFlight != "" {
+			// Another request (a double press, a second tab) is creating
+			// this name's invoice: wait for it rather than make a second.
+			existing = h.waitForOrderInvoice(ctx, slot.InFlight)
+			if existing == nil {
+				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "A purchase of this name is already being set up. Please try again in a moment.", "retries": true})
+				return
+			}
+		}
+		if h.answerAwaitingInvoice(c, existing, username) {
+			return
+		}
+		if attempt >= 3 {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Lightning is temporarily unavailable, please try again", "retries": true})
+			return
+		}
+		after = existing.OrderID // that invoice cannot be used; go past it
 	}
 
 	// Create BTCPay invoice with metadata for webhook processing.
@@ -521,17 +531,8 @@ func (h *Handler) autoConfigureLightning(ctx context.Context, addressID int64, o
 // An invoice already paid and being confirmed answers 409 instead: a second
 // invoice would take the money twice. An expired or invalid one is left to
 // its webhook, and the purchase goes ahead with a new order.
-func (h *Handler) answerAwaitingInvoice(c *gin.Context, pubkey, username string) bool {
+func (h *Handler) answerAwaitingInvoice(c *gin.Context, order *storage.AwaitingOrder, username string) bool {
 	ctx := c.Request.Context()
-	order, err := h.store.AwaitingOrderInvoice(ctx, pubkey, username, btcpay.InvoiceExpirationMinutes*time.Minute)
-	if err != nil {
-		slog.Error("failed to look for an awaiting order", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
-		return true
-	}
-	if order == nil {
-		return false
-	}
 	lookup, cancel := context.WithTimeout(ctx, btcpay.AwaitingInvoiceTimeout)
 	defer cancel()
 	invoice, err := h.btcpay.GetInvoice(lookup, order.InvoiceID)
@@ -574,4 +575,29 @@ func (h *Handler) answerAwaitingInvoice(c *gin.Context, pubkey, username string)
 		return true
 	}
 	return false
+}
+
+// inFlightOrderAge: an open order with no invoice yet, younger than this, is
+// another request still creating its invoice. Older, it was abandoned (the
+// sweep returns its credit) and a new order opens.
+const inFlightOrderAge = btcpay.PurchaseCallBudget + 5*time.Second
+
+// waitForOrderInvoice waits for another request to record its order's
+// invoice, as long as a create can take, and returns it, or nil.
+func (h *Handler) waitForOrderInvoice(ctx context.Context, orderID string) *storage.AwaitingOrder {
+	deadline := time.Now().Add(btcpay.PurchaseCallBudget - btcpay.AwaitingInvoiceTimeout)
+	for {
+		o, err := h.store.OrderInvoice(ctx, orderID)
+		if err == nil && o != nil {
+			return o
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }

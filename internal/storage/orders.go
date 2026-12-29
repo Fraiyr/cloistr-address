@@ -405,45 +405,97 @@ type AwaitingOrder struct {
 	CreditSats         int64 // credit the order still holds (0 once returned)
 }
 
-// AwaitingOrderInvoice returns the newest open order of pubkey for username
-// that has an invoice and opened within the last `within`, or nil.
-// A repeat purchase of the name returns that invoice rather than minting a
-// second one, so one purchase cannot leave two payable invoices.
-func (s *Storage) AwaitingOrderInvoice(ctx context.Context, pubkey, username string, within time.Duration) (*AwaitingOrder, error) {
-	var o AwaitingOrder
-	err := s.db.QueryRowContext(ctx, `
-		SELECT order_id, invoice_id, CASE WHEN credit_held THEN credit_sats ELSE 0 END
-		FROM address_orders
-		WHERE pubkey = $1 AND username = $2 AND outcome = 'open' AND invoice_id IS NOT NULL
-		  AND created_at > NOW() - make_interval(secs => $3)
-		ORDER BY created_at DESC, order_id DESC
-		LIMIT 1
-	`, pubkey, username, within.Seconds()).Scan(&o.OrderID, &o.InvoiceID, &o.CreditSats)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to find an awaiting order: %w", err)
-	}
-	return &o, nil
+// PurchaseSlot is what OpenOrFindOrder found or did for one buyer and name.
+type PurchaseSlot struct {
+	Opened     bool           // a new order was opened under the given id
+	CreditSats int64          // credit the new order holds (may be less than asked)
+	Existing   *AwaitingOrder // an open order that has an invoice
+	InFlight   string         // an open order still waiting for its invoice
 }
 
-// LockPurchase serialises purchases of one name by one buyer: a double press
-// or two tabs must make one order and one invoice. It holds a session
-// advisory lock on its own connection until unlock is called; a second
-// request waits (bounded by ctx), then finds the first one's invoice.
-func (s *Storage) LockPurchase(ctx context.Context, pubkey, username string) (unlock func(), err error) {
-	conn, err := s.db.Conn(ctx)
+// OpenOrFindOrder decides, for one buyer and one name, whether this purchase
+// uses an order already under way or opens a new one, and opens it, in ONE
+// short transaction holding a transaction-scoped advisory lock. Nothing is
+// held across the BTCPay call, and the lock goes with the transaction, so it
+// holds through PgBouncer in transaction pooling and can never be left behind
+// on a pooled connection (cloistr-pr on !71).
+//
+// Among the buyer's open orders for the name opened within `within` (and
+// after the order `after`, when given):
+//   - the newest with an invoice is returned as Existing;
+//   - one without an invoice, younger than `inFlight`, is returned as
+//     InFlight: another request is creating its invoice;
+//   - otherwise a new order orderID is opened, holding creditSats, or no
+//     credit if the balance no longer covers it.
+func (s *Storage) OpenOrFindOrder(ctx context.Context, orderID, pubkey, username string, creditSats int64, within, inFlight time.Duration, after string) (*PurchaseSlot, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // ErrTxDone after Commit is expected
+
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('cloistr-me purchase'), hashtext($1))`,
+		pubkey+":"+username); err != nil {
 		return nil, fmt.Errorf("purchase lock: %w", err)
 	}
-	key := pubkey + ":" + username
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('cloistr-me purchase'), hashtext($1))`, key); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("purchase lock: %w", err)
+	var (
+		id, invoice sql.NullString
+		held        int64
+		young       bool
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT order_id, invoice_id, CASE WHEN credit_held THEN credit_sats ELSE 0 END,
+		       created_at > NOW() - make_interval(secs => $4)
+		FROM address_orders
+		WHERE pubkey = $1 AND username = $2 AND outcome = 'open'
+		  AND created_at > NOW() - make_interval(secs => $3)
+		  AND ($5 = '' OR created_at > (SELECT created_at FROM address_orders WHERE order_id = $5))
+		ORDER BY created_at DESC, order_id DESC
+		LIMIT 1
+	`, pubkey, username, within.Seconds(), inFlight.Seconds(), after).Scan(&id, &invoice, &held, &young)
+	switch {
+	case err == nil && invoice.Valid:
+		return &PurchaseSlot{Existing: &AwaitingOrder{OrderID: id.String, InvoiceID: invoice.String, CreditSats: held}}, tx.Commit()
+	case err == nil && young:
+		return &PurchaseSlot{InFlight: id.String}, tx.Commit()
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return nil, fmt.Errorf("failed to find an open order: %w", err)
 	}
-	return func() {
-		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('cloistr-me purchase'), hashtext($1))`, key)
-		_ = conn.Close()
-	}, nil
+
+	// Open the order, taking the applied credit; full price if it is gone.
+	if creditSats > 0 {
+		err := deductCreditsTx(ctx, tx, pubkey, creditSats, CreditReasonOrderOpened, orderID)
+		if errors.Is(err, ErrInsufficientCredits) {
+			creditSats = 0
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO address_orders (order_id, pubkey, username, credit_sats, credit_held)
+		VALUES ($1, $2, $3, $4, $5)
+	`, orderID, pubkey, username, creditSats, creditSats > 0); err != nil {
+		return nil, fmt.Errorf("failed to record order: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &PurchaseSlot{Opened: true, CreditSats: creditSats}, nil
+}
+
+// OrderInvoice returns an open order once it has an invoice, or nil.
+func (s *Storage) OrderInvoice(ctx context.Context, orderID string) (*AwaitingOrder, error) {
+	var invoice sql.NullString
+	var held int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT invoice_id, CASE WHEN credit_held THEN credit_sats ELSE 0 END
+		FROM address_orders WHERE order_id = $1
+	`, orderID).Scan(&invoice, &held)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read order: %w", err)
+	}
+	if !invoice.Valid {
+		return nil, nil
+	}
+	return &AwaitingOrder{OrderID: orderID, InvoiceID: invoice.String, CreditSats: held}, nil
 }

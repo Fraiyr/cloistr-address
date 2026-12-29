@@ -37,7 +37,7 @@ func TestBudget_RetriesTheUnavailable400ExactlyOnce(t *testing.T) {
 }
 
 func TestBudget_FitsTheMeasuredSlowPurchase(t *testing.T) {
-	const lndLimit = 5 * time.Second         // BTCPay's own wait for LND
+	const lndLimit = 5 * time.Second // BTCPay's own wait for LND
 	const slowestSuccess = 14300 * time.Millisecond
 	// A single attempt may take as long as the slowest success after a 400.
 	if perAttemptTimeout < slowestSuccess-lndLimit {

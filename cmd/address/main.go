@@ -68,10 +68,13 @@ func main() {
 
 	// Create HTTP server
 	server := &http.Server{
-		Addr:         cfg.Server.Address,
-		Handler:      router,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		Addr:        cfg.Server.Address,
+		Handler:     router,
+		ReadTimeout: 15 * time.Second,
+		// Long enough for a purchase's BTCPay calls (create with its retry,
+		// then the payment-methods lookup) and the handler's database steps;
+		// inside the 30 s route, so a slow purchase gets Me's own answer.
+		WriteTimeout: btcpay.PurchaseCallBudget + 2*time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 

@@ -1,0 +1,60 @@
+Status: REQUIREMENTS DRAFT
+Owner: cloistr-address
+Tier: none
+Signed-requirements:
+Signed-design:
+
+# Me core: design
+
+The design as built. It names the files each requirement in `requirements.md` lives in.
+
+## Pieces
+
+- **cloistr-me** (Go, `cmd/address`), in namespace `cloistr`, two pods, `Recreate` rollout.
+  - Routes are in `internal/api/handler.go`.
+  - Public: `/.well-known/nostr.json` (`nip05.go`), `/.well-known/lnurlp/*` (`lnurlp.go`), `/api/v1/addresses/check`, `/pricing/tiers` and `/products/storage`.
+  - Signed (NIP-98, `internal/auth`): addresses, purchase, credits, transfer and tenants.
+  - Internal (bearer secret): `/internal/v1/*`.
+  - Admin: `/admin/v1/*`, internal networks only at the edge.
+  - Webhook: `/api/v1/webhook/payment`.
+- **cloistr-me-ui** (React/Vite), with routes `/`, `/register`, `/lookup`, `/purchase/:name`, `/success/:name`, `/dashboard`. It calls the API on the same origin, and signs in through the shared `@cloistr/ui` login box and the signer.
+- **Database**: the shared `cloistr` Postgres. Me's tables are `addresses`, `address_lightning`, `address_relays`, `address_orders` (migration 015), `pubkey_credits` with `credit_history`, `username_tiers`, `nip98_used_events`, and the `me_schema_migrations` record.
+- **BTCPay** at pay.coldforge.xyz (2.4.x). Me's key holds `cancreateinvoice` and `canviewinvoices`. Staging has no BTCPay, by ruling.
+
+## Buying a name (R4)
+
+`internal/api/purchase.go:createPurchaseInvoice` runs these steps, each timed (`steptimer.go`, R4.12):
+1. Check the name is available for this caller.
+2. Price it (`priceNameFor`).
+3. If the price after credits is 0, take the credits and register at once (`AtomicRegisterAddress`). The answer has no `invoice_id`, and the page goes straight to success (R4.1).
+4. Otherwise, if this buyer's open order for the name still has an invoice awaiting payment, answer with that invoice (`answerAwaitingInvoice`, R4.4).
+5. Otherwise, open an `address_orders` row that holds the applied credit.
+6. Create the BTCPay invoice (`internal/btcpay/client.go:CreateInvoice`). The "payment method unavailable" 400 is retried once, and a timeout never is (R4.10). The budget is 21 s, at 10 s per attempt (R4.11).
+7. Record the invoice id on the order.
+8. Look up the BOLT11 (`LightningPaymentRequest`, which matches both the 1.x and the 2.x method ids). Without one, answer 503 and return the credit (R4.3).
+
+`cmd/address/main.go` sets the server's write timeout to `btcpay.PurchaseCallBudget` (27 s) plus 2 s, inside the 30 s route.
+
+The page (`src/pages/Purchase.tsx`) polls `/purchase/status/:id` every 3 s. Only the server's status ends an invoice, and a check of an older invoice is ignored (R4.6, R4.7).
+
+## Settling (R5)
+
+Every change to an order locks its row (`internal/storage/orders.go`). An order ends once, as registered or credited.
+- **The webhook** (`internal/api/webhook.go`):
+  - settled: `SettleAddressOrder`;
+  - expired or invalid: `ReturnOrderCredit`, plus `CreditOrderPartPayment` for a part payment;
+  - a payment after expiry: credited, or settled if it covers the invoice.
+- **The reconcile pass** (`internal/api/reconcile.go`, started from `cmd/address/main.go:reconcileOrders`) does the same from BTCPay's own status. It runs every 5 minutes, over orders 10 minutes to 7 days old, so a lost webhook cannot strand a payer (R5.9).
+- **The abandoned-order sweep** (`sweepAbandonedOrders`) returns the credit of orders that never got an invoice (R5.6).
+
+## Sign-up (R2)
+
+The box, account creation and the session cookies all belong to `@cloistr/ui`. Register remembers the name the visitor pressed Get on, and goes on to it once `authState.pubkey` appears (R2.3).
+
+## Rejected
+
+- **Marking an old invoice Invalid on renewal.** It needs `canmodifyinvoices` on Me's key, which is a payment-permission change. Returning the invoice that still awaits payment (R4.4) closes the same hole without it. The ruling of 2026-12-29 took this option.
+- **Settling only from the status endpoint the page polls.** That only works while the buyer keeps the page open. The reconcile pass does not depend on the buyer.
+- **A testnet BTCPay on staging.** Ruled out: staging stays without a store. Purchases are proven up to the invoice on production with unpaid orders.
+- **Retrying a timed-out create.** A request abandoned mid-flight may already have made an invoice, and a retry could mint a second one. Only the 400, which creates nothing, is retried.
+- **A separate me-ui spec.** One spec covers both repos, because every requirement crosses them. cloistr-me-ui points here.

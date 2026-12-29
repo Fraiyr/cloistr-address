@@ -214,6 +214,18 @@ const (
 	maxInvoiceAttempts = 3
 )
 
+// RouteTimeout is the cluster route's limit in front of Me (the OpenShift
+// router's default 30 s; the cloistr-me-api route sets no timeout). A call
+// that runs past it reaches the buyer as a gateway error, not Me's answer.
+const RouteTimeout = 30 * time.Second
+
+// paymentMethodsTimeout bounds the follow-up lookup of the BOLT11.
+const paymentMethodsTimeout = perAttemptTimeout
+
+// PurchaseCallBudget is the longest a purchase spends talking to BTCPay:
+// the create (with its retry) and the payment-methods lookup.
+const PurchaseCallBudget = invoiceBudget + paymentMethodsTimeout
+
 // ErrPaymentMethodUnavailable is BTCPay refusing to build the Lightning payment
 // method because LND did not answer in time.
 //

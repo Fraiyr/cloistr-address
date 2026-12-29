@@ -52,6 +52,12 @@ func main() {
 	// stopped in between), once that invoice would have expired.
 	go sweepAbandonedOrders(store)
 
+	// Settle paid orders whose webhook never arrived, and return the credit
+	// of expired ones, by asking BTCPay (card #618, operator-approved).
+	if cfg.BTCPay.URL != "" {
+		go reconcileOrders(handler)
+	}
+
 	// Used NIP-98 events are kept a few minutes; drop the expired ones.
 	go func() {
 		for ; ; time.Sleep(10 * time.Minute) {
@@ -126,5 +132,30 @@ func sweepAbandonedOrders(store *storage.Storage) {
 	sweep()
 	for range time.Tick(10 * time.Minute) {
 		sweep()
+	}
+}
+
+// Reconcile window: an order gets reconcileMinAge for its webhook to arrive
+// first, and is asked about until reconcileMaxAge (a late payment after
+// expiry still settles in that time).
+const (
+	reconcileEvery  = 5 * time.Minute
+	reconcileMinAge = 10 * time.Minute
+	reconcileMaxAge = 7 * 24 * time.Hour
+)
+
+// reconcileOrders runs ReconcileOrders at start and every reconcileEvery. A
+// pass logs counts only. The process exits without stopping it.
+func reconcileOrders(h *api.Handler) {
+	pass := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		if _, err := h.ReconcileOrders(ctx, reconcileMinAge, reconcileMaxAge); err != nil {
+			slog.Error("reconcile with BTCPay left orders for the next pass", "error", err)
+		}
+	}
+	pass()
+	for range time.Tick(reconcileEvery) {
+		pass()
 	}
 }

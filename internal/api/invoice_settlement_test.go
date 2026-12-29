@@ -126,6 +126,11 @@ func newShop(t *testing.T) *shop {
 	s := &shop{T: t, h: h, db: db, pay: pay, buyer: randHex(t, 32), name: "second" + randHex(t, 6)}
 	mustExec(t, db, `INSERT INTO users (pubkey) VALUES ($1)`, s.buyer)
 	s.register("first"+randHex(t, 6), s.buyer)
+	// The test database is shared: close this buyer's open orders at the end,
+	// so a reconcile pass in a later test never meets them.
+	t.Cleanup(func() {
+		_, _ = db.Exec(`UPDATE address_orders SET outcome = 'credited' WHERE pubkey = $1 AND outcome = 'open'`, s.buyer)
+	})
 	if err := h.store.AddCredits(context.Background(), s.buyer, partCredit, "test", "test"); err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 
 	nameval "git.aegis-hq.xyz/coldforge/cloistr-common/username"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/auth"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/btcpay"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/storage"
 )
 
@@ -355,11 +356,11 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 	if err != nil {
 		slog.Warn("failed to get payment methods", "invoice_id", invoice.ID, "error", err)
 	} else {
-		for _, m := range methods {
-			if m.PaymentMethod == "BTC-LightningNetwork" {
-				paymentRequest = m.Destination
-				break
-			}
+		paymentRequest = btcpay.LightningPaymentRequest(methods)
+		if paymentRequest == "" {
+			// Never silent again: an invoice without a BOLT11 cannot be paid.
+			slog.Warn("BTCPay invoice has no Lightning payment request",
+				"invoice_id", invoice.ID, "payment_methods", len(methods))
 		}
 	}
 

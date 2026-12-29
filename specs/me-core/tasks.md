@@ -37,6 +37,9 @@ An item is done only when it is live and re-checked on the live site (card #618)
   Evidence: `go test -run TestNIP05_ ./internal/api/` PASS for both tests (branch test/nip05-every-active-address); the log showed the second address with nip05_active false.
 - [ ] Test gaps: R1.1, R1.2, R1.4, R5.1, R8.4 (server); R2.5, R6.1 (ui page tests).
 
+- [ ] R6.6: the dashboard lists every address, with the main one marked.
+  Blocked: being built next.
+
 ## Cleanup
 
 - [ ] Revoke the walk's test names `walk81800e` and `sandy-falcon-8239`.

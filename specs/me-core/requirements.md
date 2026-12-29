@@ -113,6 +113,7 @@ Out of scope:
 | R6.3 | THE SYSTEM SHALL show the linked key as an npub, not truncated hex | GAP | FAIL: it shows hex |
 | R6.4 | WHEN "No Address Found" offers to get one THE SYSTEM SHALL link to /register | GAP | NOT CHECKED. By code it links to /. |
 | R6.5 | WHEN an error reaches the screen THE SYSTEM SHALL say it in words, never "API error: 403" or a raw server string | GAP | FAIL: "API error: 403" was shown |
+| R6.6 | WHEN a person owns more than one active address THE SYSTEM SHALL list every one on the dashboard, with the main one (`nip05_active`) marked. Paying for a second name and not finding it anywhere is a defect (ruling 2026-12-29). | GAP | FAIL: the dashboard shows only the main address under "Your Address" |
 
 ## R7. Lightning, relays, credits, storage
 

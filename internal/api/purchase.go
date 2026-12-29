@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -357,11 +358,18 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 		slog.Warn("failed to get payment methods", "invoice_id", invoice.ID, "error", err)
 	} else {
 		paymentRequest = btcpay.LightningPaymentRequest(methods)
-		if paymentRequest == "" {
-			// Never silent again: an invoice without a BOLT11 cannot be paid.
-			slog.Warn("BTCPay invoice has no Lightning payment request",
-				"invoice_id", invoice.ID, "payment_methods", len(methods))
-		}
+	}
+	// The page can only take a Lightning payment. Without a payment request
+	// there is nothing to pay, so this is the same retryable 503 as a
+	// Lightning timeout, with the credit given back. The invoice stays with
+	// BTCPay; if it is ever paid, the webhook settles the order then.
+	if paymentRequest == "" {
+		slog.Error("invoice has no Lightning payment request",
+			"username", username, "invoice_id", invoice.ID, "order_id", orderID, "payment_methods", len(methods))
+		h.returnOrderCredit(context.WithoutCancel(ctx), orderID)
+		writeInvoiceError(c, fmt.Errorf("invoice %s has no Lightning payment request: %w",
+			invoice.ID, btcpay.ErrPaymentMethodUnavailable))
+		return
 	}
 
 	slog.Info("created BTCPay invoice",

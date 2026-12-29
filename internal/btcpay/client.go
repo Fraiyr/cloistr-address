@@ -95,6 +95,14 @@ func (m InvoicePaymentMethod) IsLightning() bool {
 	return false
 }
 
+// Name is the method's id as BTCPay gave it: the 2.x id, else the 1.x one.
+func (m InvoicePaymentMethod) Name() string {
+	if m.PaymentMethodID != "" {
+		return m.PaymentMethodID
+	}
+	return m.PaymentMethod
+}
+
 // LightningPaymentRequest returns the BOLT11 of the first Lightning payment
 // method that carries one, or "" if there is none.
 //
@@ -444,19 +452,19 @@ func (c *Client) PaidSats(ctx context.Context, invoiceID string) (int64, error) 
 	for _, m := range methods {
 		total, ok := new(big.Rat).SetString(m.TotalPaid)
 		if !ok {
-			return 0, fmt.Errorf("payment method %s: totalPaid %q", m.PaymentMethod, m.TotalPaid)
+			return 0, fmt.Errorf("payment method %s: totalPaid %q", m.Name(), m.TotalPaid)
 		}
 		if total.Sign() == 0 {
 			continue
 		}
 		rate, ok := new(big.Rat).SetString(m.Rate)
 		if !ok || rate.Sign() <= 0 {
-			return 0, fmt.Errorf("payment method %s: rate %q", m.PaymentMethod, m.Rate)
+			return 0, fmt.Errorf("payment method %s: rate %q", m.Name(), m.Rate)
 		}
 		sats := new(big.Rat).Mul(total, rate)
 		n := new(big.Int).Quo(sats.Num(), sats.Denom())
 		if !n.IsInt64() {
-			return 0, fmt.Errorf("payment method %s: %s sats", m.PaymentMethod, n)
+			return 0, fmt.Errorf("payment method %s: %s sats", m.Name(), n)
 		}
 		if n.Int64() > paid {
 			paid = n.Int64()

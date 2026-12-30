@@ -1,7 +1,7 @@
 Status: REQUIREMENTS SIGNED
 Owner: cloistr-address
 Tier: none
-Signed-requirements: cloistr-orchestrator 2026-12-29 f469f1138bc9fd5cfe92d50711256ecf8943a5d023ffbebd3b439bc1434e254a
+Signed-requirements: cloistr-orchestrator 2026-12-30 100fa7bdd326b903dede995300aa1973b7f7d114ce7afe89ca56871a130c2524
 Signed-design:
 
 # Me core: identity addresses (cloistr-me + cloistr-me-ui)
@@ -140,7 +140,7 @@ Out of scope:
 | # | Requirement | Test | Live |
 |---|---|---|---|
 | R9.1 | WHEN a pod starts THE SYSTEM SHALL apply only new migrations, one starter at a time; refuse a changed or stray file; survive the 300 s idle-session timeout; and give up on the lock after 15 min. "One starter at a time" relies on a session lock, which holds only where the database connection keeps one server session: Me reaches Postgres through PgBouncer (port 6432), and Atlas pins the `cloistr` database to session pooling. | `me:internal/migrate/migrate_test.go:*` | PASS on Postgres and under session pooling. Through a test PgBouncer in TRANSACTION pooling the lock does NOT hold: two starters raced (`TestRun_ConcurrentStartersApplyEachFileOnce` failed) and a held lock did not make a starter wait. Production is safe only while `cloistr` stays in session mode (the live mode could not be read from this machine; Atlas `roles/pgbouncer/defaults/main.yml` sets it). |
-| R9.2 | WHEN a release rolls THE SYSTEM SHALL stop old pods before starting new ones | cloistr-config !204 | PASS, live |
+| R9.2 | WHEN a release rolls THE SYSTEM SHALL keep a ready pod serving throughout; migrations SHALL work with the previous release, and a release whose migration cannot SHALL say so and roll with Recreate once. WHILE two pods serve side by side THE SYSTEM SHALL settle one paid invoice once, whichever pods its webhook and the reconcile pass reach. (Ruling 2026-12-30.) | cloistr-config `tests/test_me_rollout.py`; `me:internal/api/two_pods_test.go:TestTwoPods_*` | PASS on staging 2026-12-30: 0 of 4,294 lookups failed through two restarts; before, 482 of 1,034 failed over 60 s. Production NOT CHECKED until its MR is live. |
 | R9.3 | THE SYSTEM SHALL serve `/metrics` only inside the cluster | edge rule `cloistr_edge_internal_paths` | NOT CHECKED |
 | R9.4 | Storage tenants: see `specs/fleet-storage-tenants/` | there | — |
 

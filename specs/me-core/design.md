@@ -1,7 +1,7 @@
 Status: REQUIREMENTS SIGNED
 Owner: cloistr-address
 Tier: none
-Signed-requirements: cloistr-orchestrator 2026-12-29 f469f1138bc9fd5cfe92d50711256ecf8943a5d023ffbebd3b439bc1434e254a
+Signed-requirements: cloistr-orchestrator 2026-12-30 100fa7bdd326b903dede995300aa1973b7f7d114ce7afe89ca56871a130c2524
 Signed-design:
 
 # Me core: design
@@ -10,7 +10,7 @@ The design as built. It names the files each requirement in `requirements.md` li
 
 ## Pieces
 
-- **cloistr-me** (Go, `cmd/address`), in namespace `cloistr`, two pods, `Recreate` rollout.
+- **cloistr-me** (Go, `cmd/address`), in namespace `cloistr`, two pods. A release rolls them one at a time (R9.2, see Releases).
   - Routes are in `internal/api/handler.go`.
   - Public: `/.well-known/nostr.json` (`nip05.go`), `/.well-known/lnurlp/*` (`lnurlp.go`), `/api/v1/addresses/check`, `/pricing/tiers` and `/products/storage`.
   - Signed (NIP-98, `internal/auth`): addresses, purchase, credits, transfer and tenants.
@@ -58,6 +58,12 @@ The box, account creation and the session cookies all belong to `@cloistr/ui`. R
 - **A testnet BTCPay on staging.** Ruled out: staging stays without a store. Purchases are proven up to the invoice on production with unpaid orders.
 - **Retrying a timed-out create.** A request abandoned mid-flight may already have made an invoice, and a retry could mint a second one. Only the 400, which creates nothing, is retried.
 - **A separate me-ui spec.** One spec covers both repos, because every requirement crosses them. cloistr-me-ui points here.
+
+## Releases
+
+Set in cloistr-config `base/me` (R9.2). A new pod must serve for 30 s before an old one is stopped, and an old pod keeps serving for 30 s after it is told to stop. The pauses are that long because the router follows pod changes late: 27 s when measured. A pod exits at start unless the database answers, so it cannot become ready without it. Readiness does not keep checking the database: in an outage both pods would leave the router, and people would get its bare 503 instead of Me's (R1.7).
+
+Old and new code overlap for about two minutes, so a migration must keep the previous release working: add first, remove a release later. Settlement is safe across pods because it locks the order's row in the database.
 
 ## Connection pooling
 

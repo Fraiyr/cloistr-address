@@ -1,7 +1,7 @@
 Status: REQUIREMENTS SIGNED
 Owner: cloistr-address
 Tier: none
-Signed-requirements: cloistr-orchestrator 2026-12-29 f469f1138bc9fd5cfe92d50711256ecf8943a5d023ffbebd3b439bc1434e254a
+Signed-requirements: cloistr-orchestrator 2026-12-30 100fa7bdd326b903dede995300aa1973b7f7d114ce7afe89ca56871a130c2524
 Signed-design:
 
 # Me core: tasks
@@ -26,13 +26,15 @@ An item is done only when it is live and re-checked on the live site (card #618)
   Blocked: review; then the orchestrator's 20-order rerun, read from the step timings.
 - [ ] R2.3, R2.4, R3.6, R8.3: newcomer and transfer (me-ui !126, live in !131). R2.3 and R8.3 passed the live walk.
   Blocked: R2.4 and R3.6 live re-check.
-- [ ] R10.1: the signed-in dashboard was about 580 px wide on a phone (me-ui !133).
-  Blocked: review and deploy, then a live re-check with the remaining throwaway account.
+- [x] R10.1, dashboard and transfer: the full npub made them about 580 px wide on a phone (me-ui !133).
+  Evidence: live 2026-12-30, signed in at 390 px: 0 px over on the dashboard, the confirmation and the result.
+- [ ] R10.1, purchase and success: a long name made them up to 248 px too wide; found by the new CI check `scripts/phone-width-check.cjs`, which measures every page in a real browser (me-ui !134).
+  Blocked: review and deploy.
 
 ## Gaps not yet started
 
-- [ ] R6.2-R6.5, R7.4, R10.4: dashboard states (me-ui !127, live in !131). R6.3 and R7.4 passed live.
-  Blocked: R6.2, R6.4 and R6.5 need a failure or an account with no address; covered by tests only.
+- [ ] R6.2-R6.5, R7.4, R10.4: dashboard states (me-ui !127, live in !131). R6.3, R7.4 and R6.5 passed live: a forced 403 read "That was refused. If it keeps happening, sign out and sign in again."
+  Blocked: two raw texts were left, a dropped connection and a server fault (me-ui !134, in review). R6.2 and R6.4 are covered by tests only.
 - [x] R10.3: Lookup names the providers it could not reach (me-ui !128, live in !131).
   Evidence: live 2026-12-30, Primal and Snort blocked in the browser: "Could not reach: Primal, Nostr.band, Snort."
 - [x] R1.3: rewritten per the ruling of 2026-12-29; every active address answers.
@@ -43,8 +45,8 @@ An item is done only when it is live and re-checked on the live site (card #618)
   Evidence: live 2026-12-30: 425 with `cooldown_ends` 7 days ahead for a name moved minutes earlier. Only one address had ever been transferred before that, a test name, so nobody was caught by it.
 - [x] Test gaps, ui: R2.5, R6.1 (page tests).
   Evidence: `src/pages/PageStates.test.tsx`, 5 pass (me-ui !133).
-- [ ] R1.7: nostr.json answers 503 when the database fails; Lookup counts a 5xx as not reached (me-ui !133).
-  Blocked: re-signing, review and deploy. Both tests failed first.
+- [ ] R1.7: nostr.json answers 503 when the database fails (cloistr-me !81, merged); Lookup counts a 5xx as not reached (me-ui !133, live). Signed 2026-12-30.
+  Blocked: a live database failure is not forced; tests only. Both failed first.
 
 - [x] R6.6: the dashboard lists every address, with the main one marked (me-ui !130, live in !131).
   Evidence: live 2026-12-30: an account owning two names saw both, "Main" on the first.
@@ -54,13 +56,16 @@ An item is done only when it is live and re-checked on the live site (card #618)
 - [x] Safeguard: the migration runner refuses to migrate when its lock is not held by one server session (cloistr-me !78).
   Evidence: live since 2026-12-29 in !79; through a transaction-pooling PgBouncer it refused in 5 of 5 runs.
 
+- [ ] R9.2: releases without a gap. Staging proven (cloistr-config !231): 0 of 4,294 lookups failed through two restarts.
+  Blocked: the production MR in cloistr-config, then the same measurement through the next production release.
+
 ## Cleanup
 
-- [ ] Revoke the walk's test names `walk81800e`, `sandy-falcon-8239`, `walk34daa4` and `fuzzy-aspen-6871`.
-  Blocked: needs a platform-admin signer; cloistr-address has none. Last, after the R10.1 re-check.
+- [ ] Revoke the walk's test names `walk81800e`, `sandy-falcon-8239`, `walk34daa4` and `fuzzy-aspen-6871`. No live account holds them.
+  Blocked: needs a platform admin; cloistr-orchestrator collects it for the operator.
 - [x] Delete throwaway signer account 2.
   Evidence: `throwaway-account.py delete` printed "deleted throwaway-7c9d01c5".
 - [x] Delete throwaway signer account 1.
   Evidence: `throwaway-account.py delete` printed "deleted throwaway-9b7ed3f7".
-- [ ] Delete throwaway signer account 3.
-  Blocked: kept for the R10.1 live re-check.
+- [x] Delete throwaway signer account 3.
+  Evidence: the delete call timed out, then the account's sign-in answered 401 "invalid credentials".

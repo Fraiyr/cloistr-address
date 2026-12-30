@@ -12,49 +12,55 @@ An item is done only when it is live and re-checked on the live site (card #618)
 
 ## Fixes in flight (worst for users first)
 
-- [ ] R4.1, R4.3, R4.5-R4.9: purchase page (me-ui !125).
-  Blocked: with cloistr-pr; then a live re-check (a free claim reaches success) with the walk's throwaway account.
+- [ ] R4.1, R4.3, R4.5-R4.9: purchase page (me-ui !125). Live; R4.1 and R4.5 passed the live walk of 2026-12-29.
+  Blocked: R4.3 and R4.6-R4.9 need an outage, an expiry or a lost race, so they are not forced on production.
 - [ ] R4.2, R4.3: no-request answer 503 and credit back (cloistr-me !69). Merged.
   Blocked: live re-check of a priced name up to its invoice, no payment.
-- [ ] R4.4: repeat purchase returns the awaiting invoice (cloistr-me !71).
-  Blocked: review, then a live re-check (two presses give one invoice).
+- [x] R4.4: repeat purchase returns the awaiting invoice (cloistr-me !71).
+  Evidence: live 2026-12-29, 1,000-sat name, not paid: 12 s after the second press the page showed "Expires in 59:36" of 60:00, so the invoice was older than that press.
 - [ ] R5.9: BTCPay reconcile loop (cloistr-me !72).
   Blocked: review; then the first production pass should log `credit_returned` for any of the 22 expired orders still holding credit.
 - [ ] R4.12: failed-lookup log line (cloistr-me !73).
   Blocked: review.
 - [ ] R4.10, R4.11: retry once, budgets (cloistr-me !74).
   Blocked: review; then the orchestrator's 20-order rerun, read from the step timings.
-- [ ] R2.3, R2.4, R3.6, R8.3, R10.1: newcomer and transfer (me-ui newcomer MR, committed locally).
-  Blocked: git was down at 16:22 UTC; push when it is back. Then a live re-check at 390 px.
+- [ ] R2.3, R2.4, R3.6, R8.3: newcomer and transfer (me-ui !126, live in !131). R2.3 and R8.3 passed the live walk.
+  Blocked: R2.4 and R3.6 live re-check.
+- [ ] R10.1: the signed-in dashboard was about 580 px wide on a phone (me-ui !133).
+  Blocked: review and deploy, then a live re-check with the remaining throwaway account.
 
 ## Gaps not yet started
 
-- [ ] R6.2-R6.5, R7.4, R10.4: dashboard states, npub, sign-up link, plain-word errors, withdrawal copy (me-ui fix/dashboard-states, committed locally; 8 tests red, then the suite green at 110).
-  Blocked: the git release hold; push when cloistr-orchestrator releases this group, then a live re-check.
-- [ ] R10.3: Lookup names the providers it could not reach (me-ui fix/lookup-unreachable, committed locally; 3 tests red, then the suite green at 105).
-  Blocked: the git release hold, then a live re-check.
+- [ ] R6.2-R6.5, R7.4, R10.4: dashboard states (me-ui !127, live in !131). R6.3 and R7.4 passed live.
+  Blocked: R6.2, R6.4 and R6.5 need a failure or an account with no address; covered by tests only.
+- [x] R10.3: Lookup names the providers it could not reach (me-ui !128, live in !131).
+  Evidence: live 2026-12-30, Primal and Snort blocked in the browser: "Could not reach: Primal, Nostr.band, Snort."
 - [x] R1.3: rewritten per the ruling of 2026-12-29; every active address answers.
   Evidence: `go test -run TestNIP05_ ./internal/api/` PASS for both tests (branch test/nip05-every-active-address); the log showed the second address with nip05_active false.
 - [x] Test gaps, server: R1.1, R1.2, R1.4, R5.1.
   Evidence: `go test ./internal/api/` PASS for the four tests in `internal/api/core_gaps_test.go`; the live walk had passed R1.1, R1.2 and R1.4.
-- [ ] R8.4: the 7-day transfer wait was never enforced, because the primary-address lookup did not load `last_transfer_at`. Fixed; `TestTransfer_WaitsSevenDaysAfterTheLastOne` failed first (200, not 425).
-  Blocked: review and deploy, then a live re-check.
-- [ ] Test gaps, ui: R2.5, R6.1 (page tests).
-  Blocked: after the combined me-ui MR (!131) merges, since it changes the same pages.
+- [x] R8.4: the 7-day transfer wait was never enforced (cloistr-me !80).
+  Evidence: live 2026-12-30: 425 with `cooldown_ends` 7 days ahead for a name moved minutes earlier. Only one address had ever been transferred before that, a test name, so nobody was caught by it.
+- [x] Test gaps, ui: R2.5, R6.1 (page tests).
+  Evidence: `src/pages/PageStates.test.tsx`, 5 pass (me-ui !133).
+- [ ] R1.7: nostr.json answers 503 when the database fails; Lookup counts a 5xx as not reached (me-ui !133).
+  Blocked: re-signing, review and deploy. Both tests failed first.
 
-- [ ] R6.6: the dashboard lists every address, with the main one marked.
-  Blocked: being built next.
+- [x] R6.6: the dashboard lists every address, with the main one marked (me-ui !130, live in !131).
+  Evidence: live 2026-12-30: an account owning two names saw both, "Main" on the first.
 
 - [x] R9.1 under transaction pooling: ruled by cloistr-orchestrator 2026-12-29. Session pooling is a written requirement for the `cloistr` database; the runner keeps connecting through PgBouncer. The design note on what a move would need stays.
   Evidence: ruling on cloistr-group-wrap, 2026-12-29.
-- [ ] Safeguard: on start the migration runner proves its lock holds one server session (same pg_backend_pid across statements, and the lock visible in pg_locks for that pid), and refuses to migrate with a clear message if not.
-  Blocked: being built (own MR after !71).
+- [x] Safeguard: the migration runner refuses to migrate when its lock is not held by one server session (cloistr-me !78).
+  Evidence: live since 2026-12-29 in !79; through a transaction-pooling PgBouncer it refused in 5 of 5 runs.
 
 ## Cleanup
 
-- [ ] Revoke the walk's test names `walk81800e` and `sandy-falcon-8239`.
-  Blocked: needs an admin key; the command was sent to cloistr-orchestrator.
+- [ ] Revoke the walk's test names `walk81800e`, `sandy-falcon-8239`, `walk34daa4` and `fuzzy-aspen-6871`.
+  Blocked: needs a platform-admin signer; cloistr-address has none. Last, after the R10.1 re-check.
 - [x] Delete throwaway signer account 2.
   Evidence: `throwaway-account.py delete` printed "deleted throwaway-7c9d01c5".
-- [ ] Delete throwaway signer account 1.
-  Blocked: kept for the R4.1 live re-check.
+- [x] Delete throwaway signer account 1.
+  Evidence: `throwaway-account.py delete` printed "deleted throwaway-9b7ed3f7".
+- [ ] Delete throwaway signer account 3.
+  Blocked: kept for the R10.1 live re-check.

@@ -42,12 +42,13 @@ Out of scope:
 
 | # | Requirement | Test | Live |
 |---|---|---|---|
-| R1.1 | WHEN `GET /.well-known/nostr.json?name=X` names an active address THE SYSTEM SHALL return its pubkey and relays (the default relays if none are set), on me.cloistr.xyz and cloistr.xyz | GAP | PASS: both hosts answered with the key and `wss://relay.cloistr.xyz` |
-| R1.2 | WHEN the name is unknown or empty THE SYSTEM SHALL return `{"names":{}}` | GAP | PASS |
+| R1.1 | WHEN `GET /.well-known/nostr.json?name=X` names an active address THE SYSTEM SHALL return its pubkey and relays (the default relays if none are set), on me.cloistr.xyz and cloistr.xyz | `me:internal/api/core_gaps_test.go:TestNIP05_AnswersWithTheKeyAndRelays` | PASS: both hosts answered with the key and `wss://relay.cloistr.xyz` |
+| R1.2 | WHEN the name is unknown or empty THE SYSTEM SHALL return `{"names":{}}` | `me:internal/api/core_gaps_test.go:TestNIP05_UnknownOrEmptyNameGivesNoNames` | PASS |
 | R1.3 | WHEN nostr.json is asked for any active address a person owns or bought THE SYSTEM SHALL answer with their key, whether or not it is their main one; `nip05_active` only marks the main address, for display and defaults. WHEN an address is revoked (inactive) THE SYSTEM SHALL NOT answer for it. (Ruling 2026-12-29: a paid-for name that stops verifying is a broken product.) | `me:internal/api/nip05_every_address_test.go:TestNIP05_EveryActiveAddressOfABuyerAnswers`, `TestNIP05_ARevokedAddressDoesNotAnswer` | PASS in code: the second address (flag off) answers; a revoked one does not. Addresses never expire (`expires_at` is never written), so no expired case exists. |
-| R1.4 | WHEN `GET /.well-known/lnurlp/X` names an address with Lightning on THE SYSTEM SHALL return a payRequest; when Lightning is off or the name is unknown, a status ERROR in words | GAP | PASS: "not configured", then a payRequest once proxy was saved |
+| R1.4 | WHEN `GET /.well-known/lnurlp/X` names an address with Lightning on THE SYSTEM SHALL return a payRequest; when Lightning is off or the name is unknown, a status ERROR in words | `me:internal/api/core_gaps_test.go:TestLNURLP_PayRequestWhenOnAndWordsWhenNot` | PASS: "not configured", then a payRequest once proxy was saved |
 | R1.5 | WHEN the LNURL callback is asked for an amount in range THE SYSTEM SHALL return an invoice through proxy or NWC; hosted SHALL answer "coming soon" | GAP (the NWC client only: `me:internal/nwc/client_test.go`) | NOT CHECKED: no payment was sent |
 | R1.6 | WHEN a transfer moves an address THE SYSTEM SHALL answer nostr.json with the new owner's key at once | `me:internal/api/transfer_wallet_test.go:TestTransfer_DropsThePreviousOwnersSettings` | PASS |
+| R1.7 | WHEN the database fails while nostr.json looks up a name THE SYSTEM SHALL answer 503 with `Retry-After` and `Cache-Control: no-store`, and never as if the name were unknown; Lookup SHALL show a provider that answers 5xx as not reached (ruling 2026-12-29) | `me:internal/api/nip05_unavailable_test.go:*`; `ui:src/pages/Lookup.test.tsx:counts a provider that answers "unavailable" as not reached...` | NOT CHECKED: a database failure is not forced on production |
 
 ## R2. Sign-up and sign-in
 
@@ -55,9 +56,9 @@ Out of scope:
 |---|---|---|---|
 | R2.1 | WHEN a signed-out visitor presses Get on an available name THE SYSTEM SHALL open the sign-in box: "Sign in with Cloistr", "New here? Create an account", other methods, and a link for people without a Nostr identity | GAP (the box is @cloistr/ui) | PASS at 390 px and at 1400 px |
 | R2.2 | WHEN a newcomer creates an account in the box THE SYSTEM SHALL sign them in with a new signer key | GAP | PASS, in about 8 s |
-| R2.3 | WHEN a newcomer signs in after pressing Get THE SYSTEM SHALL go on to that name's purchase without a second press | `ui:src/pages/Register.test.tsx:goes on to the chosen name once the newcomer has signed in` | FAIL: stayed on /register (fix: me-ui newcomer MR) |
+| R2.3 | WHEN a newcomer signs in after pressing Get THE SYSTEM SHALL go on to that name's purchase without a second press | `ui:src/pages/Register.test.tsx:goes on to the chosen name once the newcomer has signed in` | PASS 2026-12-29: a new account went on to its chosen name without a second press (me-ui !131) |
 | R2.4 | WHEN a visitor is signed in THE SYSTEM SHALL NOT greet them as returning | `ui:src/pages/Register.test.tsx:does not greet a signed-in visitor as returning` | FAIL: a brand-new account was shown "Welcome back!" (fix: me-ui newcomer MR) |
-| R2.5 | WHEN the dashboard or purchase page is opened signed out THE SYSTEM SHALL ask the visitor to sign in, in words | GAP | PASS |
+| R2.5 | WHEN the dashboard or purchase page is opened signed out THE SYSTEM SHALL ask the visitor to sign in, in words | `ui:src/pages/PageStates.test.tsx:signed out (R2.5)` | PASS |
 | R2.6 | WHEN a request carries NIP-98 THE SYSTEM SHALL refuse a missing, malformed, stale, wrong-URL or wrong-method header with 401; bind the body by its payload tag; and accept each signed event once | `me:internal/auth/nip98_test.go:TestValidateRequest_*`; `me:internal/api/nip98_once_test.go:*`; `me:internal/api/user_payload_test.go:*` | PASS: an unsigned PUT got 401 |
 | R2.7 | WHEN a signed-in pubkey first uses Me THE SYSTEM SHALL give it an automatic address that does not use up the free name | `me:internal/storage/postgres_identity_test.go:TestIdentityEnsureAutoAddress` | PASS: the automatic name appeared after the chosen one was transferred away |
 
@@ -77,11 +78,11 @@ Out of scope:
 
 | # | Requirement | Test | Live |
 |---|---|---|---|
-| R4.1 | WHEN a free name, or one paid in full from credits, is claimed THE SYSTEM SHALL register it at once, and the page SHALL go to the success page | `ui:src/pages/Purchase.test.tsx:takes a free claim straight to the success page...` (and the credits case) | FAIL: stuck on "Processing your free claim..." though the name was registered (me-ui !125) |
-| R4.2 | WHEN a paid name is bought THE SYSTEM SHALL answer with a Lightning payment request, shown as a QR code, a wallet link and copyable text, with a countdown | `me:internal/api/invoice_settlement_test.go:TestInvoice_AnswersWithThePaymentRequest` | FAIL: there was no payment request and the page went blank (!68 for BTCPay 2.x; !69 and me-ui !125) |
+| R4.1 | WHEN a free name, or one paid in full from credits, is claimed THE SYSTEM SHALL register it at once, and the page SHALL go to the success page | `ui:src/pages/Purchase.test.tsx:takes a free claim straight to the success page...` (and the credits case) | PASS 2026-12-29: a new account's free claim reached the success page |
+| R4.2 | WHEN a paid name is bought THE SYSTEM SHALL answer with a Lightning payment request, shown as a QR code, a wallet link and copyable text, with a countdown | `me:internal/api/invoice_settlement_test.go:TestInvoice_AnswersWithThePaymentRequest` | PASS 2026-12-29: QR code, wallet link, copyable text and countdown shown. Not paid. |
 | R4.3 | WHEN the invoice has no payment request, or its lookup fails THE SYSTEM SHALL answer 503 "Lightning is temporarily unavailable" and return the held credit, and the page SHALL say so with Try again | `me:internal/api/invoice_settlement_test.go:TestInvoice_WithoutAPaymentRequestIs503AndReturnsTheCredit`; `ui:src/pages/Purchase.test.tsx:says Lightning is unavailable...` | NOT CHECKED after the fixes |
-| R4.4 | WHEN the same buyer asks again for a name whose invoice awaits payment THE SYSTEM SHALL return that invoice (with the credit it holds), not mint a second, and SHALL make one invoice for simultaneous first requests; if it is paid and being confirmed, 409; if BTCPay answers but that invoice has no Lightning payment request, its credit goes back and a new order opens. A Lightning address given on the repeat is not applied: the awaiting invoice keeps the one given with it. | `me:internal/api/invoice_reuse_test.go:*`; `me:internal/api/invoice_reuse_mustfix_test.go:*` | NOT CHECKED (!71) |
-| R4.5 | WHILE an invoice is being created THE SYSTEM SHALL say "Creating your invoice…" and ignore further presses | `ui:src/pages/Purchase.test.tsx:says the invoice is being made...` | NOT CHECKED (me-ui !125) |
+| R4.4 | WHEN the same buyer asks again for a name whose invoice awaits payment THE SYSTEM SHALL return that invoice (with the credit it holds), not mint a second, and SHALL make one invoice for simultaneous first requests; if it is paid and being confirmed, 409; if BTCPay answers but that invoice has no Lightning payment request, its credit goes back and a new order opens. A Lightning address given on the repeat is not applied: the awaiting invoice keeps the one given with it. | `me:internal/api/invoice_reuse_test.go:*`; `me:internal/api/invoice_reuse_mustfix_test.go:*` | PASS 2026-12-29 for a repeat press: the second showed an invoice older than the press itself, so it was the first one. The other cases NOT CHECKED live. |
+| R4.5 | WHILE an invoice is being created THE SYSTEM SHALL say "Creating your invoice…" and ignore further presses | `ui:src/pages/Purchase.test.tsx:says the invoice is being made...` | PASS 2026-12-29: shown for over 12 s on the first press |
 | R4.6 | WHEN the countdown ends THE SYSTEM SHALL only say it is checking, and SHALL offer "Get a new invoice" only after the server reports the invoice expired | `ui:src/pages/Purchase.test.tsx:does not offer a new invoice off the page clock alone...` | FAIL in the code: it said "Click Pay Now" with no button shown (me-ui !125) |
 | R4.7 | WHEN a status check of an earlier invoice answers after a renewal THE SYSTEM SHALL ignore it | `ui:src/pages/Purchase.test.tsx:ignores a check of the old invoice...` | NOT CHECKED (me-ui !125) |
 | R4.8 | WHEN the name went to someone else first THE SYSTEM SHALL say what was paid became credit | `ui:src/pages/Purchase.test.tsx:says the name went to someone else...`; `me:internal/api/invoice_settlement_test.go:TestInvoice_NameTakenReturnsPaymentAndCreditOnce` | NOT CHECKED |
@@ -94,7 +95,7 @@ Out of scope:
 
 | # | Requirement | Test | Live |
 |---|---|---|---|
-| R5.1 | WHEN a webhook's signature is invalid THE SYSTEM SHALL answer 401 | GAP | NOT CHECKED |
+| R5.1 | WHEN a webhook's signature is invalid THE SYSTEM SHALL answer 401 | `me:internal/api/core_gaps_test.go:TestWebhook_BadSignatureIsRefused` | NOT CHECKED |
 | R5.2 | WHEN an address invoice settles THE SYSTEM SHALL register the name exactly once, however often or concurrently it is delivered | `me:internal/api/invoice_settlement_test.go:TestInvoice_SettledGivesTheNameOnce`, `TestInvoice_ConcurrentDeliveries` | NOT CHECKED: no payment sent |
 | R5.3 | WHEN the name was taken first THE SYSTEM SHALL credit the paid sats and the held credit, once per invoice | `me:internal/api/invoice_settlement_test.go:TestInvoice_NameTakenReturnsPaymentAndCreditOnce`; `me:internal/api/webhook_credit_test.go:*` | NOT CHECKED |
 | R5.4 | WHEN an invoice expires or is invalid THE SYSTEM SHALL return the held credit once, and credit any part payment | `me:internal/api/invoice_settlement_test.go:TestInvoice_UnpaidReturnsTheCreditOnce`, `TestInvoice_PartPaymentIsCreditedOnExpiry` | PASS by count: the day's 22 orders all expired unpaid |
@@ -108,12 +109,12 @@ Out of scope:
 
 | # | Requirement | Test | Live |
 |---|---|---|---|
-| R6.1 | THE SYSTEM SHALL show "Loading...", then the address; with no address, "No Address Found" and a way to get one; on failure, the error and Retry | GAP | PASS for a loaded address. The other states were NOT CHECKED. |
-| R6.2 | WHEN the credits request fails THE SYSTEM SHALL still show the address and settings | GAP | NOT CHECKED. By code it fails: one failure hides the dashboard. |
-| R6.3 | THE SYSTEM SHALL show the linked key as an npub, not truncated hex | GAP | FAIL: it shows hex |
-| R6.4 | WHEN "No Address Found" offers to get one THE SYSTEM SHALL link to /register | GAP | NOT CHECKED. By code it links to /. |
+| R6.1 | THE SYSTEM SHALL show "Loading...", then the address; with no address, "No Address Found" and a way to get one; on failure, the error and Retry | `ui:src/pages/PageStates.test.tsx:the dashboard, signed in (R6.1)` | PASS for loading and a loaded address. The other states were NOT CHECKED live. |
+| R6.2 | WHEN the credits request fails THE SYSTEM SHALL still show the address and settings | `ui:src/pages/Dashboard.test.tsx:still shows the address and settings...` | NOT CHECKED live |
+| R6.3 | THE SYSTEM SHALL show the linked key as an npub, not truncated hex | `ui:src/pages/Dashboard.test.tsx:shows the linked key as an npub` | PASS 2026-12-30 |
+| R6.4 | WHEN "No Address Found" offers to get one THE SYSTEM SHALL link to /register | `ui:src/pages/Dashboard.test.tsx:sends someone with no address to the sign-up page` | NOT CHECKED live |
 | R6.5 | WHEN an error reaches the screen THE SYSTEM SHALL say it in words, never "API error: 403" or a raw server string | GAP | FAIL: "API error: 403" was shown |
-| R6.6 | WHEN a person owns more than one active address THE SYSTEM SHALL list every one on the dashboard, with the main one (`nip05_active`) marked. Paying for a second name and not finding it anywhere is a defect (ruling 2026-12-29). | GAP | FAIL: the dashboard shows only the main address under "Your Address" |
+| R6.6 | WHEN a person owns more than one active address THE SYSTEM SHALL list every one on the dashboard, with the main one (`nip05_active`) marked. Paying for a second name and not finding it anywhere is a defect (ruling 2026-12-29). | `ui:src/pages/Dashboard.test.tsx:lists every address the person owns...` | PASS 2026-12-30: an account with two addresses saw both, the main one marked |
 
 ## R7. Lightning, relays, credits, storage
 
@@ -122,7 +123,7 @@ Out of scope:
 | R7.1 | WHEN a user saves proxy, NWC or disabled THE SYSTEM SHALL change only the caller's own primary address, and the change SHALL survive a reload | `me:internal/api/transfer_wallet_test.go:TestTransfer_PreviousOwnerCannotPutTheirWalletBack`; `ui:src/components/LightningConfig.test.tsx:*` | FAIL, then PASS after the edge block was lifted at 13:23 UTC: the change saved, survived a reload, was served publicly and was restored; another owner's address was untouched |
 | R7.2 | WHEN an NWC string is entered THE SYSTEM SHALL hide it, never prefill it, and encrypt it at rest | `ui:src/components/LightningConfig.test.tsx:hides the connection string...`; `me:internal/crypto/*` | NOT CHECKED |
 | R7.3 | WHEN there are no relay hints THE SYSTEM SHALL say so | `ui:src/components/RelayHints.test.tsx:*` | PASS |
-| R7.4 | THE SYSTEM SHALL say withdrawals are not available yet, rather than offering one the server always refuses | `me:internal/api/transfer_wallet_test.go:TestWithdraw_IsRefusedAndTakesNothing` (server); ui GAP | FAIL: the copy says "You can withdraw credits to any Lightning Address" |
+| R7.4 | THE SYSTEM SHALL say withdrawals are not available yet, rather than offering one the server always refuses | `me:internal/api/transfer_wallet_test.go:TestWithdraw_IsRefusedAndTakesNothing` (server) | PASS 2026-12-30: the card says "Withdrawals are not available yet." |
 | R7.5 | WHEN storage top-ups are listed, bought, paid or expired THE SYSTEM SHALL show the catalog price, the checkout and the result in words; empty and failed look different | `ui:src/components/StorageTopups.test.tsx:*`; `me:internal/api/product_status_test.go:*` | PASS for the list (500, 2,250 and 4,000 sats). Buy was NOT CHECKED. |
 
 ## R8. Transfer
@@ -131,8 +132,8 @@ Out of scope:
 |---|---|---|---|
 | R8.1 | THE SYSTEM SHALL accept an npub or hex key, and refuse an nsec, a non-hex key or the caller's own key, in words | `ui:src/components/AddressTransfer.test.tsx:*`; `me:internal/api/transfer_pubkey_test.go:*` | PASS for an npub. The refusals were NOT CHECKED live. |
 | R8.2 | THE SYSTEM SHALL require the name typed exactly before transferring | `ui:src/components/AddressTransfer.test.tsx:does not transfer until the name is typed exactly` | PASS |
-| R8.3 | WHEN a transfer succeeds THE SYSTEM SHALL move the address, drop its Lightning and relay settings, refuse the old owner (409), and tell the user it is done | `me:internal/api/transfer_wallet_test.go:*`; `ui:src/components/AddressTransfer.test.tsx:says the transfer happened and to whom...` | FAIL for the message: the transfer worked (200), but nothing said so (fix: me-ui newcomer MR) |
-| R8.4 | WHEN an address moved less than 7 days ago THE SYSTEM SHALL answer 425 with the date it can move again | GAP | NOT CHECKED |
+| R8.3 | WHEN a transfer succeeds THE SYSTEM SHALL move the address, drop its Lightning and relay settings, refuse the old owner (409), and tell the user it is done | `me:internal/api/transfer_wallet_test.go:*`; `ui:src/components/AddressTransfer.test.tsx:says the transfer happened and to whom...` | PASS 2026-12-30: "... now belongs to npub1..." stayed on screen, with and without another address left |
+| R8.4 | WHEN an address moved less than 7 days ago THE SYSTEM SHALL answer 425 with the date it can move again | `me:internal/api/core_gaps_test.go:TestTransfer_WaitsSevenDaysAfterTheLastOne` | PASS 2026-12-30: a name moved minutes earlier got 425 and the page said "You can transfer this address again after 2027-01-06." Before cloistr-me !80 the wait was never enforced. |
 
 ## R9. Operations
 
@@ -147,9 +148,9 @@ Out of scope:
 
 | # | Requirement | Test | Live |
 |---|---|---|---|
-| R10.1 | AT 390 px THE SYSTEM SHALL fit every page without sideways scrolling | GAP (needs a browser) | PASS for /, /register, /lookup, /dashboard (signed out) and 404. FAIL for the transfer confirmation, which was about 560 px wide (fix: me-ui newcomer MR; re-check live). |
+| R10.1 | AT 390 px THE SYSTEM SHALL fit every page without sideways scrolling | GAP (needs a browser) | PASS for /, /register, /lookup, /purchase, /success and 404. FAIL 2026-12-30 for the signed-in dashboard: the full npub made it about 580 px wide. With the fix laid over the live page it fits, transfer screens included; re-check once deployed. |
 | R10.2 | AT 1400 px THE SYSTEM SHALL lay out pricing and features in rows with nothing overlapping | GAP | PASS |
-| R10.3 | WHEN a list loads, is empty, or could not be reached THE SYSTEM SHALL show three different things | `ui:src/components/StorageTopups.test.tsx` (storage only) | FAIL for Lookup: unreachable looks like not found. For Pricing, loading and failed look the same by design. |
+| R10.3 | WHEN a list loads, is empty, or could not be reached THE SYSTEM SHALL show three different things | `ui:src/pages/Lookup.test.tsx:*`; `ui:src/components/StorageTopups.test.tsx` | PASS 2026-12-30 for Lookup: with two providers blocked it named them as not reached. For Pricing, loading and failed look the same by design. |
 | R10.4 | THE SYSTEM SHALL show errors in plain words, saying what happened and what to do | per screen | See R4.9 and R6.5 |
 
 ## Non-goals

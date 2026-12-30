@@ -29,9 +29,11 @@ func (h *Handler) handleNIP05(c *gin.Context) {
 		if err != nil {
 			slog.Error("failed to get address", "username", name, "error", err)
 			metrics.NIP05Requests.WithLabelValues("error").Inc()
-			c.JSON(http.StatusOK, NIP05Response{
-				Names: map[string]string{},
-			})
+			// Not an empty answer: that would say the name does not exist, and
+			// clients would show a paid name as unverified.
+			c.Header("Retry-After", "30")
+			c.Header("Cache-Control", "no-store")
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Names cannot be checked right now. Try again shortly."})
 			return
 		}
 

@@ -1,7 +1,7 @@
 Status: REQUIREMENTS SIGNED
 Owner: cloistr-address
 Tier: none
-Signed-requirements: cloistr-orchestrator 2026-12-30 a421b3ce57c1d951564eb7481b9e3b3f6d00c298f15fdaf16729894e489ea1a2
+Signed-requirements: cloistr-orchestrator 2026-12-30 100fa7bdd326b903dede995300aa1973b7f7d114ce7afe89ca56871a130c2524
 Signed-design:
 
 # Me core: tasks

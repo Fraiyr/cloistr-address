@@ -56,6 +56,9 @@ An item is done only when it is live and re-checked on the live site (card #618)
 - [x] Safeguard: the migration runner refuses to migrate when its lock is not held by one server session (cloistr-me !78).
   Evidence: live since 2026-12-29 in !79; through a transaction-pooling PgBouncer it refused in 5 of 5 runs.
 
+- [ ] R9.2: releases without a gap. Staging proven (cloistr-config !231): 0 of 4,294 lookups failed through two restarts.
+  Blocked: the production MR in cloistr-config, then the same measurement through the next production release.
+
 ## Cleanup
 
 - [ ] Revoke the walk's test names `walk81800e`, `sandy-falcon-8239`, `walk34daa4` and `fuzzy-aspen-6871`. No live account holds them.

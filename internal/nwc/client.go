@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip04"
 	"github.com/nbd-wtf/go-nostr/nip44"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/outbound"
 )
 
 // NWC event kinds (NIP-47)
@@ -47,7 +50,8 @@ type Client struct {
 	clientPubkey string
 	clientSecret string
 	relay        *nostr.Relay
-	useNIP44     bool // Whether to use NIP-44 (true) or NIP-04 (false) encryption
+	http         *http.Client // opens the WebSocket
+	useNIP44     bool         // Whether to use NIP-44 (true) or NIP-04 (false) encryption
 }
 
 // MakeInvoiceRequest represents a make_invoice request
@@ -113,6 +117,9 @@ func ParseConnectionURI(uri string) (*ConnectionConfig, error) {
 	if relayURL == "" {
 		return nil, fmt.Errorf("%w: missing relay parameter", ErrInvalidURI)
 	}
+	if !strings.HasPrefix(nostr.NormalizeURL(relayURL), "wss://") {
+		return nil, fmt.Errorf("%w: the relay must start with wss://", ErrInvalidURI)
+	}
 
 	secret := params.Get("secret")
 	if secret == "" {
@@ -129,6 +136,9 @@ func ParseConnectionURI(uri string) (*ConnectionConfig, error) {
 	}, nil
 }
 
+// The wallet's relay is a host the user names: see package outbound.
+var relayHTTP = outbound.NewWebSocketClient()
+
 // NewClient creates a new NWC client from a connection config
 func NewClient(config ConnectionConfig) (*Client, error) {
 	// Use the secret as the private key for the client
@@ -141,6 +151,7 @@ func NewClient(config ConnectionConfig) (*Client, error) {
 		config:       config,
 		clientPubkey: pubkey,
 		clientSecret: config.Secret,
+		http:         relayHTTP,
 		useNIP44:     true, // Default to NIP-44, will fallback to NIP-04 if needed
 	}, nil
 }
@@ -156,7 +167,7 @@ func NewClientFromURI(uri string) (*Client, error) {
 
 // Connect establishes a connection to the relay
 func (c *Client) Connect(ctx context.Context) error {
-	relay, err := nostr.RelayConnect(ctx, c.config.RelayURL)
+	relay, err := nostr.RelayConnect(ctx, c.config.RelayURL, nostr.WithHTTPClient(c.http))
 	if err != nil {
 		return fmt.Errorf("failed to connect to relay: %w", err)
 	}

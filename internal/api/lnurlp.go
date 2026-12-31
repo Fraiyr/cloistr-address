@@ -3,8 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -14,6 +14,7 @@ import (
 
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/nwc"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/outbound"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/storage"
 )
 
@@ -213,136 +214,85 @@ func (h *Handler) handleLNURLPCallback(c *gin.Context) {
 	}
 }
 
+// lookups makes the requests to payment providers. They are hosts the user or
+// the provider names: see package outbound.
+var lookups = outbound.NewClient()
+
+// What the payer reads when forwarding fails. Never the provider's own words:
+// they would go out under our name.
+const (
+	providerUnreachable = "Failed to reach payment provider"
+	providerUnreadable  = "Invalid response from payment provider"
+	providerRefused     = "The payment provider did not accept this payment"
+)
+
 // handleProxyInvoice fetches an invoice from the user's configured Lightning Address
 func (h *Handler) handleProxyInvoice(c *gin.Context, proxyAddress string, amount int64, comment string) {
-	// Parse the proxy address (e.g., "alice@getalby.com")
-	parts := strings.SplitN(proxyAddress, "@", 2)
-	if len(parts) != 2 {
-		slog.Error("invalid proxy address format", "address", proxyAddress)
-		metrics.LNURLRequests.WithLabelValues("callback", "proxy_error").Inc()
-		c.JSON(http.StatusOK, LNURLErrorResponse{
-			Status: "ERROR",
-			Reason: "Invalid proxy configuration",
-		})
-		return
-	}
-
-	proxyUsername := parts[0]
-	proxyDomain := parts[1]
-
-	// Step 1: Fetch LNURLP config from proxy
-	configURL := fmt.Sprintf("https://%s/.well-known/lnurlp/%s", proxyDomain, proxyUsername)
-
-	resp, err := http.Get(configURL)
+	invoice, reason, err := h.forwardedInvoice(c.Request.Context(), proxyAddress, amount, comment)
 	if err != nil {
-		slog.Error("failed to fetch proxy LNURLP config", "url", configURL, "error", err)
+		slog.Error("Lightning forwarding failed", "address", proxyAddress, "error", err)
 		metrics.LNURLRequests.WithLabelValues("callback", "proxy_error").Inc()
-		c.JSON(http.StatusOK, LNURLErrorResponse{
-			Status: "ERROR",
-			Reason: "Failed to reach payment provider",
-		})
+		c.JSON(http.StatusOK, LNURLErrorResponse{Status: "ERROR", Reason: reason})
 		return
 	}
-	defer func() { _ = resp.Body.Close() }()
+	metrics.LNURLRequests.WithLabelValues("callback", "success").Inc()
+	c.JSON(http.StatusOK, invoice)
+}
 
-	body, err := io.ReadAll(resp.Body)
+// forwardedInvoice asks proxyAddress's provider for an invoice. On an error,
+// reason is what to tell the payer.
+func (h *Handler) forwardedInvoice(ctx context.Context, proxyAddress string, amount int64, comment string) (invoice *LNURLPCallbackResponse, reason string, err error) {
+	if !isValidLightningAddress(proxyAddress) {
+		return nil, "Invalid proxy configuration", errors.New("not a Lightning address")
+	}
+	username, domain, _ := strings.Cut(proxyAddress, "@")
+	ctx = outbound.WithoutOwnHosts(ctx, h.cfg.Domain)
+
+	// Step 1: the provider's settings for this address.
+	configURL := url.URL{Scheme: "https", Host: domain, Path: "/.well-known/lnurlp/" + username}
+	body, err := outbound.Get(ctx, lookups, configURL.String())
 	if err != nil {
-		slog.Error("failed to read proxy response", "error", err)
-		metrics.LNURLRequests.WithLabelValues("callback", "proxy_error").Inc()
-		c.JSON(http.StatusOK, LNURLErrorResponse{
-			Status: "ERROR",
-			Reason: "Failed to reach payment provider",
-		})
-		return
+		return nil, providerUnreachable, fmt.Errorf("settings: %w", err)
+	}
+	var config LNURLPConfigResponse
+	if err := json.Unmarshal(body, &config); err != nil {
+		return nil, providerUnreadable, fmt.Errorf("settings: %w", err)
 	}
 
-	var proxyConfig LNURLPConfigResponse
-	if err := json.Unmarshal(body, &proxyConfig); err != nil {
-		slog.Error("failed to parse proxy config", "error", err, "body", string(body))
-		metrics.LNURLRequests.WithLabelValues("callback", "proxy_error").Inc()
-		c.JSON(http.StatusOK, LNURLErrorResponse{
-			Status: "ERROR",
-			Reason: "Invalid response from payment provider",
-		})
-		return
+	// Step 2: the invoice, from the callback the provider names.
+	callbackURL, err := url.Parse(config.Callback)
+	if err != nil || callbackURL.Scheme != "https" || callbackURL.Host == "" {
+		return nil, providerUnreadable, errors.New("callback is not an https address")
 	}
-
-	// Step 2: Request invoice from proxy callback
-	callbackURL, err := url.Parse(proxyConfig.Callback)
-	if err != nil {
-		slog.Error("invalid proxy callback URL", "url", proxyConfig.Callback, "error", err)
-		metrics.LNURLRequests.WithLabelValues("callback", "proxy_error").Inc()
-		c.JSON(http.StatusOK, LNURLErrorResponse{
-			Status: "ERROR",
-			Reason: "Invalid response from payment provider",
-		})
-		return
-	}
-
 	q := callbackURL.Query()
 	q.Set("amount", fmt.Sprintf("%d", amount))
-	if comment != "" && proxyConfig.CommentAllowed > 0 {
+	if comment != "" && config.CommentAllowed > 0 {
 		// Truncate comment if needed
-		if len(comment) > proxyConfig.CommentAllowed {
-			comment = comment[:proxyConfig.CommentAllowed]
+		if len(comment) > config.CommentAllowed {
+			comment = comment[:config.CommentAllowed]
 		}
 		q.Set("comment", comment)
 	}
 	callbackURL.RawQuery = q.Encode()
-
-	invoiceResp, err := http.Get(callbackURL.String())
+	body, err = outbound.Get(ctx, lookups, callbackURL.String())
 	if err != nil {
-		slog.Error("failed to fetch proxy invoice", "url", callbackURL.String(), "error", err)
-		metrics.LNURLRequests.WithLabelValues("callback", "proxy_error").Inc()
-		c.JSON(http.StatusOK, LNURLErrorResponse{
-			Status: "ERROR",
-			Reason: "Failed to generate invoice",
-		})
-		return
-	}
-	defer func() { _ = invoiceResp.Body.Close() }()
-
-	invoiceBody, err := io.ReadAll(invoiceResp.Body)
-	if err != nil {
-		slog.Error("failed to read invoice response", "error", err)
-		metrics.LNURLRequests.WithLabelValues("callback", "proxy_error").Inc()
-		c.JSON(http.StatusOK, LNURLErrorResponse{
-			Status: "ERROR",
-			Reason: "Failed to generate invoice",
-		})
-		return
+		return nil, "Failed to generate invoice", fmt.Errorf("invoice: %w", err)
 	}
 
-	// Check for error response
-	var errorCheck struct {
+	var answer struct {
+		LNURLPCallbackResponse
 		Status string `json:"status"`
-		Reason string `json:"reason"`
 	}
-	if err := json.Unmarshal(invoiceBody, &errorCheck); err == nil && errorCheck.Status == "ERROR" {
-		slog.Warn("proxy returned error", "reason", errorCheck.Reason)
-		metrics.LNURLRequests.WithLabelValues("callback", "proxy_error").Inc()
-		c.JSON(http.StatusOK, LNURLErrorResponse{
-			Status: "ERROR",
-			Reason: errorCheck.Reason,
-		})
-		return
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, "Failed to generate invoice", fmt.Errorf("invoice: %w", err)
 	}
-
-	// Parse invoice response
-	var invoiceData LNURLPCallbackResponse
-	if err := json.Unmarshal(invoiceBody, &invoiceData); err != nil {
-		slog.Error("failed to parse invoice response", "error", err, "body", string(invoiceBody))
-		metrics.LNURLRequests.WithLabelValues("callback", "proxy_error").Inc()
-		c.JSON(http.StatusOK, LNURLErrorResponse{
-			Status: "ERROR",
-			Reason: "Failed to generate invoice",
-		})
-		return
+	if strings.EqualFold(answer.Status, "ERROR") {
+		return nil, providerRefused, errors.New("the provider answered with an error")
 	}
-
-	// Return the invoice
-	metrics.LNURLRequests.WithLabelValues("callback", "success").Inc()
-	c.JSON(http.StatusOK, invoiceData)
+	if !strings.HasPrefix(strings.ToLower(answer.PR), "ln") {
+		return nil, "Failed to generate invoice", errors.New("the answer holds no invoice")
+	}
+	return &answer.LNURLPCallbackResponse, "", nil
 }
 
 // handleNWCInvoice generates an invoice using Nostr Wallet Connect

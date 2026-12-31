@@ -2,11 +2,13 @@ package nwc
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +18,8 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip04"
 	"github.com/nbd-wtf/go-nostr/nip44"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/outbound"
 )
 
 // walletClient is connected to a relay where a wallet answers every request
@@ -24,7 +28,7 @@ func walletClient(t *testing.T, reply func(walletSK, clientPK string) string) *C
 	t.Helper()
 	walletSK := nostr.GeneratePrivateKey()
 	walletPK, _ := nostr.GetPublicKey(walletSK)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
@@ -91,6 +95,12 @@ func walletClient(t *testing.T, reply func(walletSK, clientPK string) string) *C
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := c.Connect(context.Background()); !errors.Is(err, outbound.ErrNotPublic) {
+		t.Fatalf("a relay on this machine: %v, want ErrNotPublic", err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	c.http = outbound.NewTestWebSocketClient(func(netip.Addr) bool { return true }, roots)
 	if err := c.Connect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -223,6 +233,23 @@ func TestReadResponses_PanicBecomesAnError(t *testing.T) {
 		}
 	default:
 		t.Fatal("no error was reported")
+	}
+}
+
+func TestConnectionURI_RelayMustBeWSS(t *testing.T) {
+	uri := "nostr+walletconnect://" + strings.Repeat("a", 64) + "?secret=" + strings.Repeat("b", 64) + "&relay="
+	for relay, ok := range map[string]bool{"wss://relay.example": true, "relay.example": true, "ws://relay.example": false, "http://relay.example": false} {
+		if _, err := ParseConnectionURI(uri + relay); (err == nil) != ok {
+			t.Errorf("%s: %v", relay, err)
+		}
+	}
+	// One saved before that rule is refused on connecting.
+	c, err := NewClient(ConnectionConfig{RelayURL: "ws://relay.example", Secret: nostr.GeneratePrivateKey()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Connect(context.Background()); !errors.Is(err, outbound.ErrNotHTTPS) {
+		t.Errorf("connect: %v, want ErrNotHTTPS", err)
 	}
 }
 

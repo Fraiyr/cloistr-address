@@ -361,6 +361,10 @@ func isValidLightningAddress(addr string) bool {
 	if len(parts) != 2 {
 		return false
 	}
+	// Characters that would change which address the lookup goes to.
+	if strings.ContainsAny(addr, "/\\?#% \t\r\n") {
+		return false
+	}
 	// Basic validation: both parts non-empty
 	return len(parts[0]) > 0 && len(parts[1]) > 2 && strings.Contains(parts[1], ".")
 }

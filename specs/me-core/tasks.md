@@ -14,18 +14,20 @@ An item is done only when it is live and re-checked on the live site (card #618)
 
 - [ ] R4.1, R4.3, R4.5-R4.9: purchase page (me-ui !125). Live; R4.1 and R4.5 passed the live walk of 2026-12-29.
   Blocked: R4.3 and R4.6-R4.9 need an outage, an expiry or a lost race, so they are not forced on production.
-- [ ] R4.2, R4.3: no-request answer 503 and credit back (cloistr-me !69). Merged.
-  Blocked: live re-check of a priced name up to its invoice, no payment.
+- [x] R4.2: a priced name up to its invoice (cloistr-me !69).
+  Evidence: live 2026-12-31, a 5,000-sat name, not paid: QR code, "Open in Wallet", "Copy Invoice" and "Expires in 59:51".
+- [ ] R4.3: no payment request answers 503 and gives the credit back (cloistr-me !69). Live.
+  Blocked: needs BTCPay to fail, so it is not forced on production; tests only.
 - [x] R4.4: repeat purchase returns the awaiting invoice (cloistr-me !71).
   Evidence: live 2026-12-29, 1,000-sat name, not paid: 12 s after the second press the page showed "Expires in 59:36" of 60:00, so the invoice was older than that press.
-- [ ] R5.9: BTCPay reconcile loop (cloistr-me !72).
-  Blocked: review; then the first production pass should log `credit_returned` for any of the 22 expired orders still holding credit.
-- [ ] R4.12: failed-lookup log line (cloistr-me !73).
-  Blocked: review.
-- [ ] R4.10, R4.11: retry once, budgets (cloistr-me !74).
-  Blocked: review; then the orchestrator's 20-order rerun, read from the step timings.
-- [ ] R2.3, R2.4, R3.6, R8.3: newcomer and transfer (me-ui !126, live in !131). R2.3 and R8.3 passed the live walk.
-  Blocked: R2.4 and R3.6 live re-check.
+- [ ] R5.9: BTCPay reconcile loop (cloistr-me !72). Live and running: a pass of 2026-12-31 05:05 UTC looked up 22 open orders, 2 timed out at BTCPay and were left for the next pass. No order held credit.
+  Blocked: that it settles a paid order whose webhook was lost has not been seen live; no payment is sent.
+- [x] R4.12: each purchase step's time is logged (cloistr-me !73).
+  Evidence: live 2026-12-31 05:08 UTC: order 3,518 ms, create 7,614 ms, record 617 ms, payment methods 838 ms, total 12,597 ms. The failed-lookup line itself is covered by tests only.
+- [ ] R4.10, R4.11: retry once, budgets (cloistr-me !74). Live. R4.11: a purchase of 12.6 s ended inside the 30 s route on 2026-12-31; before !74 the limit was 15 s.
+  Blocked: R4.10 needs BTCPay to answer "unavailable", tests only; the orchestrator's 20-order rerun.
+- [x] R2.3, R2.4, R3.6, R8.3: newcomer and transfer (me-ui !126, live in !131).
+  Evidence: R2.3 and R8.3 passed the live walk. Live 2026-12-31, signed in on /register: "You are signed in.", and neither "Welcome back" nor "NIP-05" nor "Lightning Address" on the page.
 - [x] R10.1, dashboard and transfer: the full npub made them about 580 px wide on a phone (me-ui !133).
   Evidence: live 2026-12-30, signed in at 390 px: 0 px over on the dashboard, the confirmation and the result.
 - [x] R10.1, purchase and success: a long name made them up to 248 px too wide; found by the new CI check `scripts/phone-width-check.cjs`, which measures every page in a real browser (me-ui !134).

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/gin-gonic/gin"
 )
 
 /*
@@ -100,5 +102,37 @@ func TestCheckUsernameAvailability_InvalidFormatRejected(t *testing.T) {
 	}
 	if got.Reason == "" {
 		t.Fatalf("reason missing for invalid-format username")
+	}
+}
+
+// word-word-1234 is the shape of the names handed out automatically. It fits
+// the format rule, so calling it badly formed sends the person looking for a
+// mistake they did not make.
+func TestReservedShape_SaysSoAndNotBadFormat(t *testing.T) {
+	const name = "mailproof-ann-0927"
+	h := &Handler{}
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	c.Params = gin.Params{{Key: "username", Value: name}}
+	h.checkUsernameAvailability(c)
+	checkReservedWords(t, "check", w)
+	if !strings.Contains(w.Body.String(), `"available":false`) {
+		t.Errorf("check: %s, want not available", w.Body)
+	}
+
+	w = as(strings.Repeat("a", 64), h.createPurchaseInvoice, `{"username":"`+name+`"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("invoice: %d, want 400", w.Code)
+	}
+	checkReservedWords(t, "invoice", w)
+}
+
+func checkReservedWords(t *testing.T, what string, w *httptest.ResponseRecorder) {
+	t.Helper()
+	got := w.Body.String()
+	if !strings.Contains(got, "given out automatically") || strings.Contains(got, "Invalid username format") {
+		t.Errorf("%s says %s, want that the shape is kept for automatic names", what, got)
 	}
 }

@@ -15,6 +15,11 @@ import (
 // of its time. Others see the record at once. What a crash of the database
 // can lose is the last moment's records, less than a second of them; using
 // one of those events again would need the header itself, within its 60 s.
+//
+// That is safe only while the action the header asks for commits the normal
+// way in this same database: the log is written in order, so a crash can lose
+// this record only together with the action. An action with an effect OUTSIDE
+// (a payout, a publish) must first save something here the normal way.
 func (s *Storage) MarkNIP98EventUsed(ctx context.Context, eventID string, expires time.Time) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `
 		WITH nowait AS (SELECT set_config('synchronous_commit', 'off', true))

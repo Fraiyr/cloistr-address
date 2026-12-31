@@ -22,20 +22,30 @@ Each has a default. "Yes to all" is an answer.
 
 | Choice | What it means |
 |---|---|
-| A (default, from cloistr-orchestrator) | Every name ends at once. Whoever kept the key can take it back within a year, free. "Yours Forever" must then say "for as long as you keep your account". |
-| B (suggested by cloistr-address) | The page asks. "Give up my names" is preselected; "Keep them with my key" is possible for whoever kept the key. "Yours Forever" stays true, and nobody stays public by accident. |
+| The page asks, name by name (default) | An automatic name: "give up" is preselected. A name somebody **paid** for: "keep" is preselected. A chosen name that was free: nothing is preselected, the person says which. Keeping needs the key, and the page checks that the person has it before the account goes. "Yours Forever" stays true, and nobody stays public by accident. |
+| Every name ends at once | Whoever kept the key can take it back within a year, free. "Yours Forever" must then say "for as long as you keep your account". |
 
-**D2. How long is a chosen name blocked for others?** Default: one year. Mail, payments and trust meant for the old person would otherwise reach the next one. An automatic name (`word-word-1234`) is never given to anybody else.
+What a **kept** name still does without a Cloistr account:
 
-**D3. What happens to credit?** Default: it ends with the account, and the page says the amount before. Credit cannot be paid out today (withdrawals do not exist), so there is nothing else to offer. The same for paid storage that has not run out.
+| | Works? |
+|---|---|
+| The name points to the person's key | Yes, as before |
+| Payments to the name | Yes: the forwarding address or wallet stays as set |
+| Changing that, moving the name to another key | Yes, by signing in to Me with the key, from a browser extension or another signer |
+| Mail | Yes for whoever signs in to Mail with the key in the same way. Read in the code, not tried; cloistr-mail confirms it before the page may say so. Mail that only our signer could read stays unreadable without the key. |
+| The password, and signing in with it | No, that was the account |
 
-**D4. What do we keep?** Default: the blocked name with the key it belonged to, for the year; the record of payments, for the accounts; and the audit log, which cannot be changed afterwards without breaking it, and which holds the public key. The page says this too.
+**D2. How long is a chosen name, once given up, blocked for others?** Default: one year. Mail, payments and trust meant for the old person would otherwise reach the next one. An automatic name (`word-word-1234`) is never given to anybody else.
+
+**D3. What happens to credit?** Default: with at least one name kept, the credit stays with that key. With every name given up it ends, and the page says the amount before. Credit cannot be paid out today (withdrawals do not exist), so there is nothing else to offer. The same for paid storage that has not run out.
+
+**D4. What do we keep?** Default: a given-up name with the key it belonged to, for the year; the record of payments, for the accounts; and the audit log, which cannot be changed afterwards without breaking it, and which holds the public key. The page says this too.
 
 ## Scope
 
 In scope: names, their Lightning and relay settings, credit, open orders and storage allowances in Me; the page text before the deletion; how the signer tells Me.
 
-Out of scope: what each other app deletes (mail kept in Mail, files, tasks, posts). The page must not promise it. Whether other apps should hear of a deletion too is a spec of its own; the message below is made so that they can.
+Out of scope: what each other app deletes (mail kept in Mail, files, tasks, posts). The page must not promise it. cloistr-audit is listing what stays behind in the other services; that list goes to the operator together with this spec, so that a deletion is decided once. Whether other apps should hear of a deletion too is a spec of its own; the message below is made so that they can.
 
 People who sign in with their own browser extension or signer have no Cloistr account, so there is nothing to delete and nothing here changes for them.
 
@@ -45,16 +55,18 @@ The lines follow the defaults. Where a decision changes one, it says so.
 
 ### Before the deletion
 
-- **R1.** WHEN a person opens "Delete account" THE SYSTEM SHALL list every name the account's keys hold, by name, and say what happens to each, to Lightning payments sent to it, to mail sent to it, to credit (the amount) and to paid storage (until when), and what is kept (D4).
-- **R2.** WHEN Me cannot be reached to list them THE SYSTEM SHALL say that the names could not be loaded and that they end as well, and SHALL still allow the deletion: leaving must not depend on another service.
+- **R1.** WHEN a person opens "Delete account" THE SYSTEM SHALL list every name the account's keys hold, each with the choice "keep" or "give up" preselected as in D1, and say what happens to it either way, to Lightning payments sent to it, to mail sent to it, to credit (the amount) and to paid storage (until when), and what is kept (D4).
+- **R2.** WHEN Me cannot be reached to list them THE SYSTEM SHALL say so, and SHALL still allow the deletion: leaving must not depend on another service. Nobody could choose then, so every name stops answering, and a paid name stays blocked for others with no end, until the holder of the key takes it back (R13). The page says this.
 - **R3.** WHEN an invoice for a name is open THE SYSTEM SHALL say that it must not be paid any more. A payment that arrives after the deletion is recorded and shown to an administrator; it registers no name.
-- **R4.** (B only) THE SYSTEM SHALL offer "Keep my names with my key" only together with the statement "I have my own copy of my keys".
+- **R4.** WHEN a name is to be kept THE SYSTEM SHALL first check that the person has its key: from their browser extension or other signer, by a signature; or from their written copy, compared inside the page. The key itself SHALL NOT be sent anywhere or stored. Without that check the name cannot be kept, and the page says how to export the key.
+- **R4a.** "Paid" means that an order for the name was completed with money or credit. WHERE no such record exists the name counts as chosen and free: nothing is preselected.
 
 ### At the deletion
 
-- **R5.** WHEN an account is deleted THE SYSTEM SHALL stop answering for its names: nostr.json, the Lightning Address and mail delivery. In the ordinary case within one minute. When Me is down at that moment, within one minute of its return.
-- **R6.** The stored wallet connection goes first, then the forwarding address, the relay settings and the display name. They are deleted, not switched off.
-- **R7.** WHEN somebody looks the name up in Me THE SYSTEM SHALL say "This name is not in use", without saying that there was an account or why it ended.
+- **R5.** WHEN an account is deleted THE SYSTEM SHALL stop answering for the names given up: nostr.json, the Lightning Address and mail delivery. In the ordinary case within one minute. When Me is down at that moment, within one minute of its return.
+- **R6.** For a name given up, the stored wallet connection goes first, then the forwarding address, the relay settings and the display name. They are deleted, not switched off.
+- **R6a.** A kept name SHALL go on without a gap, with its settings.
+- **R7.** WHEN somebody looks an ended name up in Me THE SYSTEM SHALL say "This name is not in use", without saying that there was an account or why it ended.
 - **R8.** WHEN a key of the deleted account is still held by another Cloistr account THE SYSTEM SHALL leave that key's names alone.
 - **R9.** WHEN mail arrives for an ended name THE SYSTEM SHALL refuse it as for a name that never was, so that the sender learns of it.
 - **R10.** THE SYSTEM SHALL do all this once, however often it is told, and all of it or nothing.
@@ -62,13 +74,13 @@ The lines follow the defaults. Where a decision changes one, it says so.
 ### Afterwards
 
 - **R11.** WHILE a chosen name is blocked THE SYSTEM SHALL offer it to nobody else, and SHALL show it as "not available", like any taken name. After D2's time it is an ordinary free name again.
-- **R12.** An automatic name of a deleted account SHALL never be given to another key.
+- **R12.** An automatic name that was given up SHALL never be given to another key.
 - **R13.** WHEN somebody signs in to Me with the same key within that time THE SYSTEM SHALL offer the name back, free, with one press. Settings do not come back. An old message about the deletion that arrives late SHALL NOT end the name again.
 - **R14.** Me SHALL NOT conclude from a silent key that its account was deleted.
 
 ### How Me learns of it
 
-- **R15.** WHEN the signer deletes an account THE SYSTEM SHALL write down, in the same database step, that Me must be told: a random deletion number, the time, the public keys nobody else holds, and (B only) the choice. No user name, no mail address.
+- **R15.** WHEN the signer deletes an account THE SYSTEM SHALL write down, in the same database step, that Me must be told: a random deletion number, the time, the public keys nobody else holds, and for each the names to keep, or that nobody could be asked (R2). No user name, no mail address. Me ends every other name of those keys, also one that came after the page was opened.
 - **R16.** THE SYSTEM SHALL send it to Me signed by the signer's own key and repeat it, ever more slowly, until Me answers that it is done. The deletion itself never waits for Me and never fails because of it.
 - **R17.** Me SHALL accept it only from the signer's key, for a request made for Me and unchanged, and only inside the cluster.
 - **R18.** ONCE a day Me SHALL ask the signer for the deletions of the last 30 days and catch up on any it missed. After 30 days, and only when Me has answered, the signer erases its note.
@@ -81,12 +93,12 @@ The lines follow the defaults. Where a decision changes one, it says so.
 ## Risks
 
 - **A forged or mistaken message ends somebody's name.** Hence R17, R8 and R13: within the year the holder of the key gets the name back with one press. An administrator can do so too.
-- **A person deletes an account and still counts on the name.** Hence R1 and, with B, R4.
+- **A person deletes an account and still counts on the name.** Hence R1 and R4.
 - **Mail reads the names straight from Me's table**, and its question whether a name exists (`UsernameExists`) also counts ended ones. So R9 needs a change in cloistr-mail, live before R5 or together with it.
 
 ## How we will know it works
 
-One walk on staging and one on production with a throwaway account that has a chosen name, an automatic name, a Lightning forward and mail: delete it, then look up each, send a mail, try to claim the name with another account, and take it back with the same key. One run with Me stopped during the deletion.
+One walk on staging and one on production with a throwaway account that has a chosen name, an automatic name, a Lightning forward and mail: keep one name and give up another, delete the account, then look up each, send a mail to each, sign in with the kept key, try to claim the name with another account, and take it back with the same key. One run with Me stopped during the deletion.
 
 ## Non-goals
 

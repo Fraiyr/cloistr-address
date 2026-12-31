@@ -30,10 +30,12 @@ An item is done only when it is live and re-checked on the live site (card #618)
   Evidence: live 2026-12-30, signed in at 390 px: 0 px over on the dashboard, the confirmation and the result.
 - [x] R10.1, purchase and success: a long name made them up to 248 px too wide; found by the new CI check `scripts/phone-width-check.cjs`, which measures every page in a real browser (me-ui !134).
   Evidence: live 2026-12-30 with a 23-character name at 390 px: 0 px over on both.
-- [ ] Someone signs out, or another person signs in, while a page is open: nothing of the first person stays, least of all an invoice the next one could pay (me-ui !137).
-  Blocked: merge, then the live proof (sign out in Me closes an open second app).
-- [ ] A `word-word-1234` name is refused as kept for automatic names, not as badly formed (branch fix/reserved-name-reason).
-  Blocked: review and deploy.
+- [x] Someone signs out, or another person signs in, while a page is open: nothing of the first person stays, least of all an invoice the next one could pay (me-ui !137, live).
+  Evidence: `src/pages/SignedOutElsewhere.test.tsx`, 7 pass, 5 of them failed before. Live 2026-12-31: a signer link signs in and survives a reload; a sign-out in Me closed an open Vault in 1.5 s without a reload. The invoice itself is covered by tests only.
+- [x] A `word-word-1234` name is refused as kept for automatic names, not as badly formed (cloistr-me !85, live).
+  Evidence: live 2026-12-31: "Names like word-word-1234 are given out automatically and can't be chosen. Please pick another."
+- [x] Limits for Lightning forwarding and wallet connections (cloistr-me !85, cloistr-config !251, live).
+  Evidence: live 2026-12-31, a test account forwarding to a public name for 127.0.0.1 and to me.cloistr.xyz: both "Failed to reach payment provider", the log names the rule. Not tried live: a real invoice, the limits on how many at once, a wallet.
 
 ## Gaps not yet started
 

@@ -54,7 +54,7 @@ Out of scope:
 
 | # | Requirement | Test | Live |
 |---|---|---|---|
-| R2.1 | WHEN a signed-out visitor presses Get on an available name THE SYSTEM SHALL open the sign-in box: "Sign in with Cloistr", "New here? Create an account", other methods, and a link for people without a Nostr identity | GAP (the box is @cloistr/ui) | PASS at 390 px and at 1400 px |
+| R2.1 | WHEN a signed-out visitor presses Get on an available name THE SYSTEM SHALL open the sign-in box, offering to sign in, to create an account, and other ways to sign in | GAP (the box is @cloistr/ui) | PASS at 390 px and at 1400 px |
 | R2.2 | WHEN a newcomer creates an account in the box THE SYSTEM SHALL sign them in with a new signer key | GAP | PASS, in about 8 s |
 | R2.3 | WHEN a newcomer signs in after pressing Get THE SYSTEM SHALL go on to that name's purchase without a second press | `ui:src/pages/Register.test.tsx:goes on to the chosen name once the newcomer has signed in` | PASS 2026-12-29: a new account went on to its chosen name without a second press (me-ui !131) |
 | R2.4 | WHEN a visitor is signed in THE SYSTEM SHALL NOT greet them as returning | `ui:src/pages/Register.test.tsx:does not greet a signed-in visitor as returning` | FAIL: a brand-new account was shown "Welcome back!" (fix: me-ui newcomer MR) |

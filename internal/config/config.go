@@ -25,6 +25,10 @@ type Config struct {
 	// DeniedAddrs are this deployment's own public addresses, never opened for
 	// a user. SAFEFETCH_DENIED_ADDRS, comma-separated, or "none".
 	DeniedAddrs []string
+	// OwnRelays are hosts at those addresses that a wallet may still use as its
+	// relay. SAFEFETCH_ALLOWED_HOSTS, comma-separated exact names. For wallet
+	// connections only, never for payment providers.
+	OwnRelays []string
 }
 
 // DefaultNIP98Origins are the hosts that route the API to this service:
@@ -129,6 +133,8 @@ func Load() (*Config, error) {
 	} else if denied != "none" {
 		cfg.DeniedAddrs = strings.Split(denied, ",")
 	}
+
+	cfg.OwnRelays = getEnvSlice("SAFEFETCH_ALLOWED_HOSTS", nil)
 
 	// Validate required fields
 	if cfg.Database.Password == "" {

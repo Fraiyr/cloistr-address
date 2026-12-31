@@ -38,6 +38,10 @@ func main() {
 		slog.Error("SAFEFETCH_DENIED_ADDRS", "error", err)
 		os.Exit(1)
 	}
+	if err := outbound.SetOwnRelays(cfg.OwnRelays); err != nil {
+		slog.Error("SAFEFETCH_ALLOWED_HOSTS", "error", err)
+		os.Exit(1)
+	}
 
 	// Initialize storage backend
 	store, err := storage.New(cfg.Database)

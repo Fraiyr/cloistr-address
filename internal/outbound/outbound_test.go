@@ -188,3 +188,60 @@ func TestRules_PortsAndOurOwnAddresses(t *testing.T) {
 		t.Error("a refused setting replaced the one before")
 	}
 }
+
+// refused tells our refusal from any other failure to connect: whether
+// something listens on this machine's port 443 is not known here.
+func refused(client *http.Client, url string) bool {
+	res, err := client.Get(url)
+	if err == nil {
+		_ = res.Body.Close()
+	}
+	return errors.Is(err, ErrNotPublic)
+}
+
+func TestOwnRelays_ExactNameForWalletsOnly(t *testing.T) {
+	t.Cleanup(func() { ownRelays = nil })
+	ownRelays = map[string]bool{"localhost": true} // stands in for our relay
+	wallet := NewWebSocketClient()
+	for _, u := range []string{"https://localhost/", "https://LOCALHOST./", "https://localhost:443/"} {
+		if refused(wallet, u) {
+			t.Errorf("%s refused, want allowed", u)
+		}
+	}
+	// The same address by another name, another port, and another client.
+	for _, u := range []string{"https://127.0.0.1/", "https://[::1]/", "https://localhost:8443/"} {
+		if !refused(wallet, u) {
+			t.Errorf("%s allowed, want refused", u)
+		}
+	}
+	if !refused(NewClient(), "https://localhost/") {
+		t.Error("the client for payment providers opened it")
+	}
+	if _, err := wallet.Get("http://localhost/"); !errors.Is(err, ErrNotHTTPS) {
+		t.Errorf("without TLS: %v, want ErrNotHTTPS", err)
+	}
+}
+
+func TestOwnRelays_NotThroughARedirect(t *testing.T) {
+	t.Cleanup(func() { ownRelays = nil })
+	ownRelays = map[string]bool{"localhost": true}
+	srv, _ := server(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://localhost/", http.StatusFound)
+	})
+	client := NewTestWebSocketClient(func(ap netip.AddrPort) bool { return ap.Port() != 443 }, trust(srv))
+	if !refused(client, srv.URL) {
+		t.Error("a redirect reached our own relay")
+	}
+}
+
+func TestSetOwnRelays_ExactHostNamesOnly(t *testing.T) {
+	t.Cleanup(func() { ownRelays = nil })
+	if err := SetOwnRelays([]string{" Relay.Own.example. "}); err != nil || !ownRelays["relay.own.example"] {
+		t.Fatalf("%v, %v", err, ownRelays)
+	}
+	for _, bad := range []string{"", "*.own.example", "wss://relay.own.example", "relay.own.example:443", "72.0.0.7", "::1", "relay"} {
+		if SetOwnRelays([]string{bad}) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

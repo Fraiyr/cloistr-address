@@ -41,11 +41,44 @@ var (
 
 // NewClient returns an http.Client with every limit but the size of the
 // answer, which Get applies.
-func NewClient() *http.Client { return newClient(webAllowed, nil, 0) }
+func NewClient() *http.Client { return newClient(rules{allow: webAllowed}) }
 
 // NewWebSocketClient returns an http.Client for opening WebSockets, each
 // ended once it has sent us MaxWebSocket bytes.
-func NewWebSocketClient() *http.Client { return newClient(relayAllowed, nil, MaxWebSocket) }
+func NewWebSocketClient() *http.Client {
+	return newClient(rules{allow: relayAllowed, ownRelays: true, maxRead: MaxWebSocket})
+}
+
+// rules are what differs between clients.
+type rules struct {
+	allow     func(netip.AddrPort) bool // may this address be opened
+	ownRelays bool                      // open ownRelays too
+	maxRead   int64                     // of one connection in all; 0: no limit
+	roots     *x509.CertPool            // tests only
+}
+
+// ownRelays are hosts of this deployment that a wallet may use as its relay,
+// although their address is in denied.
+var ownRelays map[string]bool
+
+// SetOwnRelays names them, each as the exact host name: a name below it, or
+// another name for the same address, is not meant. Call it once, at startup.
+func SetOwnRelays(hosts []string) error {
+	out := map[string]bool{}
+	for _, h := range hosts {
+		h = cleanHost(h)
+		if _, err := netip.ParseAddr(h); err == nil || !strings.Contains(h, ".") || strings.ContainsAny(h, "*/:@ ") {
+			return fmt.Errorf("%q is not a host name", h)
+		}
+		out[h] = true
+	}
+	ownRelays = out
+	return nil
+}
+
+func cleanHost(h string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+}
 
 // denied are the deployment's own public addresses: a request from inside to
 // one of them may be taken for a trusted one.
@@ -91,12 +124,12 @@ func within(list []netip.Prefix, a netip.Addr) bool {
 // NewTestClient is NewClient for a test server: allow stands in for the rule
 // on addresses and roots for the system's certificates.
 func NewTestClient(allow func(netip.AddrPort) bool, roots *x509.CertPool) *http.Client {
-	return newClient(allow, roots, 0)
+	return newClient(rules{allow: allow, roots: roots})
 }
 
 // NewTestWebSocketClient is NewWebSocketClient for a test server.
 func NewTestWebSocketClient(allow func(netip.AddrPort) bool, roots *x509.CertPool) *http.Client {
-	return newClient(allow, roots, MaxWebSocket)
+	return newClient(rules{allow: allow, ownRelays: true, maxRead: MaxWebSocket, roots: roots})
 }
 
 type ownDomainKey struct{}
@@ -109,7 +142,7 @@ func WithoutOwnHosts(ctx context.Context, domain string) context.Context {
 
 // IsWithin reports whether host is domain or a name below it.
 func IsWithin(host, domain string) bool {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	host = cleanHost(host)
 	domain = strings.ToLower(domain)
 	return domain != "" && (host == domain || strings.HasSuffix(host, "."+domain))
 }
@@ -132,8 +165,7 @@ func (c *limitedConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// newClient's maxRead, when not 0, bounds what one connection may send us.
-func newClient(allow func(netip.AddrPort) bool, roots *x509.CertPool, maxRead int64) *http.Client {
+func newClient(r rules) *http.Client {
 	dialer := &net.Dialer{
 		Timeout: Timeout,
 		// Runs on the address about to be connected to, after the name was
@@ -141,25 +173,29 @@ func newClient(allow func(netip.AddrPort) bool, roots *x509.CertPool, maxRead in
 		// pass the check and then lead somewhere else.
 		Control: func(_, address string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
-			if err != nil || !allow(ap) {
+			if err != nil || !r.allow(ap) {
 				return ErrNotPublic
 			}
 			return nil
 		},
 	}
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := dialer.DialContext(ctx, network, address)
-		if err != nil || maxRead == 0 {
+		d := *dialer
+		if host, port, err := net.SplitHostPort(address); err == nil && r.ownRelays && port == "443" && ownRelays[cleanHost(host)] {
+			d.Control = nil // guard has checked that nobody redirected here
+		}
+		conn, err := d.DialContext(ctx, network, address)
+		if err != nil || r.maxRead == 0 {
 			return conn, err
 		}
-		return &limitedConn{conn, maxRead}, nil
+		return &limitedConn{conn, r.maxRead}, nil
 	}
 	return &http.Client{
 		Timeout: Timeout,
-		Transport: httpsOnly{&http.Transport{
+		Transport: guard{rules: r, next: &http.Transport{
 			Proxy:                  nil, // a proxy would connect for us, unchecked
 			DialContext:            dial,
-			TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+			TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: r.roots},
 			TLSHandshakeTimeout:    Timeout,
 			MaxResponseHeaderBytes: MaxBody,
 			MaxIdleConns:           20,
@@ -174,16 +210,23 @@ func newClient(allow func(netip.AddrPort) bool, roots *x509.CertPool, maxRead in
 	}
 }
 
-// httpsOnly refuses any other scheme, and the hosts named by WithoutOwnHosts,
-// on the first request and on redirects.
-type httpsOnly struct{ next http.RoundTripper }
+// guard refuses any scheme but https, the hosts named by WithoutOwnHosts, and a
+// redirect to one of ownRelays: that exception is for the user's own choice.
+type guard struct {
+	rules
+	next http.RoundTripper
+}
 
-func (t httpsOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+func (t guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.URL.Scheme != "https" {
 		return nil, ErrNotHTTPS
 	}
 	if own, _ := r.Context().Value(ownDomainKey{}).(string); IsWithin(r.URL.Hostname(), own) {
 		return nil, ErrOwnHost
+	}
+	redirected := r.Response != nil
+	if redirected && t.ownRelays && ownRelays[cleanHost(r.URL.Hostname())] {
+		return nil, ErrNotPublic
 	}
 	return t.next.RoundTrip(r)
 }

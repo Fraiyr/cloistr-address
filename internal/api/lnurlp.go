@@ -198,7 +198,7 @@ func (h *Handler) handleLNURLPCallback(c *gin.Context) {
 	}
 
 	if lnConfig.Mode == "proxy" || lnConfig.Mode == "nwc" {
-		done, ok := h.forwardings.take(fmt.Sprint(addr.ID))
+		done, ok := h.forwardings.take(fmt.Sprint(addr.ID), c.ClientIP())
 		if !ok {
 			slog.Warn("too many forwardings at once", "username", username)
 			metrics.LNURLRequests.WithLabelValues("callback", "busy").Inc()

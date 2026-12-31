@@ -38,22 +38,29 @@ func TestForwarding_RefusesAnInvoiceForAnotherAmount(t *testing.T) {
 	}
 }
 
-func TestSlots_LimitsPerKeyAndInAll(t *testing.T) {
+func TestSlots_LimitsPerCallerPerAddressAndInAll(t *testing.T) {
 	var s slots
 	var done []func()
 	for i := 0; i < maxForwardings; i++ {
-		d, ok := s.take(fmt.Sprint(i / maxForwardingsPerKey))
+		address := fmt.Sprint(i / maxForwardingsPerAddress)
+		caller := fmt.Sprint("caller ", i%maxForwardingsPerAddress/maxForwardingsPerCaller)
+		d, ok := s.take(address, caller)
 		if !ok {
 			t.Fatalf("number %d refused", i)
 		}
 		done = append(done, d)
-		if (i+1)%maxForwardingsPerKey == 0 {
-			if _, ok := s.take(fmt.Sprint(i / maxForwardingsPerKey)); ok {
-				t.Fatalf("one too many for key %d", i/maxForwardingsPerKey)
+		if i == maxForwardingsPerCaller-1 {
+			if _, ok := s.take(address, caller); ok {
+				t.Error("one too many for one caller")
+			}
+		}
+		if (i+1)%maxForwardingsPerAddress == 0 {
+			if _, ok := s.take(address, "somebody else"); ok {
+				t.Fatalf("one too many for address %s", address)
 			}
 		}
 	}
-	if _, ok := s.take("another"); ok {
+	if _, ok := s.take("another", "somebody else"); ok {
 		t.Error("one too many in all")
 	}
 	for _, d := range done {
@@ -73,27 +80,37 @@ func TestLNURLPCallback_BusyAddress(t *testing.T) {
 	mustExec(t, db, `UPDATE address_lightning SET mode='proxy', enabled=true, proxy_address=$2 WHERE address_id=$1`, a.id, proxy)
 	r := gin.New()
 	r.GET("/.well-known/lnurlp/:username/callback", h.handleLNURLPCallback)
-	ask := func() (got struct{ PR, Status, Reason string }) {
+	r.TrustedPlatform = "X-Real-IP" // as newEngine
+	ask := func(caller string) (got struct{ PR, Status, Reason string }) {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/lnurlp/"+a.username+"/callback?amount=1000000", nil))
+		req := httptest.NewRequest(http.MethodGet, "/.well-known/lnurlp/"+a.username+"/callback?amount=1000000", nil)
+		req.Header.Set("X-Real-IP", caller)
+		r.ServeHTTP(w, req)
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatalf("%v in %s", err, w.Body)
 		}
 		return got
 	}
+	const stranger, payer = "198.51.100.1", "198.51.100.2"
 	var done []func()
-	for i := 0; i < maxForwardingsPerKey; i++ {
-		d, _ := h.forwardings.take(fmt.Sprint(a.id))
+	for i := 0; i < maxForwardingsPerCaller; i++ {
+		d, ok := h.forwardings.take(fmt.Sprint(a.id), stranger)
+		if !ok {
+			t.Fatal("no place at the start")
+		}
 		done = append(done, d)
 	}
-	if got := ask(); got.Status != "ERROR" || !strings.Contains(got.Reason, "try again") {
+	if got := ask(stranger); got.Status != "ERROR" || !strings.Contains(got.Reason, "try again") {
 		t.Errorf("busy: %+v", got)
+	}
+	if got := ask(payer); got.PR != "lnbc10u1x" {
+		t.Errorf("another payer meanwhile: %+v, want the invoice", got)
 	}
 	for _, d := range done {
 		d()
 	}
-	for i := 0; i < maxForwardingsPerKey+1; i++ { // each one gives its place back
-		if got := ask(); got.PR != "lnbc10u1x" {
+	for i := 0; i < maxForwardingsPerAddress+1; i++ { // each one gives its place back
+		if got := ask(stranger); got.PR != "lnbc10u1x" {
 			t.Fatalf("payment %d afterwards: %+v, want the invoice", i+1, got)
 		}
 	}

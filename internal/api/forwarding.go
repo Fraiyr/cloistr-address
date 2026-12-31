@@ -11,37 +11,46 @@ import (
 // How many invoices one pod fetches from providers and wallets at once. Each
 // can take many seconds, and anybody may ask for one.
 const (
-	maxForwardings       = 64
-	maxForwardingsPerKey = 4
+	maxForwardings           = 64
+	maxForwardingsPerAddress = 4
+	// Of those 4, for one caller: a stranger must not hold every place of a
+	// person whose wallet is slow.
+	maxForwardingsPerCaller = 2
 )
 
 const tooManyForwardings = "Too many payments to this address right now. Please try again in a moment."
 
-// slots counts what is under way, in all and per key. The zero value is ready.
+// slots counts what is under way, in all and per address and caller. The zero
+// value is ready.
 type slots struct {
 	mu  sync.Mutex
 	all int
 	per map[string]int
 }
 
-// take reports whether one more may start for key; if so, call done after it.
-func (s *slots) take(key string) (done func(), ok bool) {
+// take reports whether caller may start one more for address; if so, call done
+// after it.
+func (s *slots) take(address, caller string) (done func(), ok bool) {
+	both := address + " " + caller
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.all >= maxForwardings || s.per[key] >= maxForwardingsPerKey {
+	if s.all >= maxForwardings || s.per[address] >= maxForwardingsPerAddress || s.per[both] >= maxForwardingsPerCaller {
 		return nil, false
 	}
 	if s.per == nil {
 		s.per = map[string]int{}
 	}
 	s.all++
-	s.per[key]++
+	s.per[address]++
+	s.per[both]++
 	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.all--
-		if s.per[key]--; s.per[key] == 0 {
-			delete(s.per, key)
+		for _, key := range []string{address, both} {
+			if s.per[key]--; s.per[key] == 0 {
+				delete(s.per, key)
+			}
 		}
 	}, true
 }

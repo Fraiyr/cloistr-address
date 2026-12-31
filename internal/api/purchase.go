@@ -157,7 +157,7 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 
 	// Validate format
 	if !nameval.IsValidHumanName(username) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid username format"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidNameReason(username)})
 		return
 	}
 

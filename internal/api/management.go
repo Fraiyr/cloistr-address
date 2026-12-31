@@ -85,6 +85,14 @@ type UpdateLightningConfigRequest struct {
 	NWCConnectionURI *string `json:"nwc_connection_uri,omitempty"` // nostr+walletconnect://...
 }
 
+// invalidNameReason says why nameval.IsValidHumanName refused name.
+func invalidNameReason(name string) string {
+	if nameval.IsAutoAssigned(name) {
+		return "Names like word-word-1234 are given out automatically and can't be chosen. Please pick another."
+	}
+	return "Invalid username format. Must be 2-50 characters, lowercase letters, numbers, underscore, or hyphen."
+}
+
 // checkUsernameAvailability checks if a username is available
 // GET /api/v1/addresses/check/:username
 func (h *Handler) checkUsernameAvailability(c *gin.Context) {
@@ -97,7 +105,7 @@ func (h *Handler) checkUsernameAvailability(c *gin.Context) {
 		c.JSON(http.StatusOK, UsernameAvailabilityResponse{
 			Username:  username,
 			Available: false,
-			Reason:    "Invalid username format. Must be 2-50 characters, lowercase letters, numbers, underscore, or hyphen.",
+			Reason:    invalidNameReason(username),
 		})
 		return
 	}
@@ -359,6 +367,10 @@ func (h *Handler) updateLightningConfig(c *gin.Context) {
 func isValidLightningAddress(addr string) bool {
 	parts := strings.Split(addr, "@")
 	if len(parts) != 2 {
+		return false
+	}
+	// Characters that would change which address the lookup goes to.
+	if strings.ContainsAny(addr, "/\\?#% \t\r\n") {
 		return false
 	}
 	// Basic validation: both parts non-empty

@@ -13,6 +13,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/btcpay"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/config"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/metrics"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/outbound"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/storage"
 )
 
@@ -29,6 +30,16 @@ func main() {
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("failed to load config", "error", err)
+		os.Exit(1)
+	}
+
+	// Refuse to start on a rule that cannot be read, rather than drop it.
+	if err := outbound.SetDenied(cfg.DeniedAddrs); err != nil {
+		slog.Error("SAFEFETCH_DENIED_ADDRS", "error", err)
+		os.Exit(1)
+	}
+	if err := outbound.SetOwnRelays(cfg.OwnRelays); err != nil {
+		slog.Error("SAFEFETCH_ALLOWED_HOSTS", "error", err)
 		os.Exit(1)
 	}
 

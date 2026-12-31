@@ -1,7 +1,7 @@
 Status: REQUIREMENTS SIGNED
 Owner: cloistr-address
 Tier: none
-Signed-requirements: cloistr-orchestrator 2026-12-30 100fa7bdd326b903dede995300aa1973b7f7d114ce7afe89ca56871a130c2524
+Signed-requirements: cloistr-orchestrator 2026-12-31 a473343682c7ef9b3a98ddb071a4d25c786ce4b42e20c6b7f91dc6b544ac0269
 Signed-design:
 
 # Me core: identity addresses (cloistr-me + cloistr-me-ui)
@@ -54,7 +54,7 @@ Out of scope:
 
 | # | Requirement | Test | Live |
 |---|---|---|---|
-| R2.1 | WHEN a signed-out visitor presses Get on an available name THE SYSTEM SHALL open the sign-in box: "Sign in with Cloistr", "New here? Create an account", other methods, and a link for people without a Nostr identity | GAP (the box is @cloistr/ui) | PASS at 390 px and at 1400 px |
+| R2.1 | WHEN a signed-out visitor presses Get on an available name THE SYSTEM SHALL open the sign-in box, offering to sign in, to create an account, and other ways to sign in | GAP (the box is @cloistr/ui) | PASS at 390 px and at 1400 px |
 | R2.2 | WHEN a newcomer creates an account in the box THE SYSTEM SHALL sign them in with a new signer key | GAP | PASS, in about 8 s |
 | R2.3 | WHEN a newcomer signs in after pressing Get THE SYSTEM SHALL go on to that name's purchase without a second press | `ui:src/pages/Register.test.tsx:goes on to the chosen name once the newcomer has signed in` | PASS 2026-12-29: a new account went on to its chosen name without a second press (me-ui !131) |
 | R2.4 | WHEN a visitor is signed in THE SYSTEM SHALL NOT greet them as returning | `ui:src/pages/Register.test.tsx:does not greet a signed-in visitor as returning` | FAIL: a brand-new account was shown "Welcome back!" (fix: me-ui newcomer MR) |

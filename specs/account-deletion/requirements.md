@@ -34,7 +34,7 @@ Alternative: every name ends, and "Yours Forever" becomes "for as long as you ke
 
 **D5. Is there time to change one's mind?** Default: seven days. The person is signed out everywhere at once. Until the last day nothing is deleted, and whoever signs in again is asked whether to stop it. This is for the case that somebody else pressed the button. Names go on working in those days, so that no mail is lost if it is stopped; whoever wants to vanish at once can take them offline on the first day. Alternative: at once, with no way back.
 
-**D6. Credit, and what we keep.** Default: credit cannot be paid out (withdrawals do not exist). It stays with the key if a name is kept, else it ends, and the page says the amount before. We keep: a given-up name with its public key, so that it can stay blocked; payment records, for the accounts; Me's audit log, which cannot be changed without breaking it; and backups until they run out. The page says all four, the last with its real number of days, which aegis has to name.
+**D6. Credit, and what we keep.** Default: credit cannot be paid out (withdrawals do not exist). It stays with the key if a name is kept, else it ends, and the page says the amount before. We keep: a given-up name with its public key, so that it can stay blocked; payment records, for the accounts; Me's audit log, which cannot be changed without breaking it; and backups of the database, for up to 30 days (true from about mid January 2027). The page says all four.
 
 ## What a kept name still does without an account
 

@@ -24,6 +24,7 @@ type Handler struct {
 	store        *storage.Storage
 	btcpay       *btcpay.Client
 	nwcEncryptor *crypto.Encryptor
+	forwardings  slots
 }
 
 // NewHandler creates a new API handler

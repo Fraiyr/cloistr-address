@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -21,6 +22,9 @@ type Config struct {
 	// NIP98Origins are the origins (scheme://host) a NIP-98 signed URL may
 	// name. NIP98_ORIGINS, comma-separated; default DefaultNIP98Origins(Domain).
 	NIP98Origins []string
+	// DeniedAddrs are this deployment's own public addresses, never opened for
+	// a user. SAFEFETCH_DENIED_ADDRS, comma-separated, or "none".
+	DeniedAddrs []string
 }
 
 // DefaultNIP98Origins are the hosts that route the API to this service:
@@ -119,6 +123,12 @@ func Load() (*Config, error) {
 	}
 
 	cfg.NIP98Origins = getEnvSlice("NIP98_ORIGINS", DefaultNIP98Origins(cfg.Domain))
+
+	if denied := strings.TrimSpace(os.Getenv("SAFEFETCH_DENIED_ADDRS")); denied == "" {
+		slog.Warn("SAFEFETCH_DENIED_ADDRS is not set: this deployment's own public addresses are not refused for outgoing lookups")
+	} else if denied != "none" {
+		cfg.DeniedAddrs = strings.Split(denied, ",")
+	}
 
 	// Validate required fields
 	if cfg.Database.Password == "" {

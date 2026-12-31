@@ -197,6 +197,17 @@ func (h *Handler) handleLNURLPCallback(c *gin.Context) {
 		return
 	}
 
+	if lnConfig.Mode == "proxy" || lnConfig.Mode == "nwc" {
+		done, ok := h.forwardings.take(fmt.Sprint(addr.ID))
+		if !ok {
+			slog.Warn("too many forwardings at once", "username", username)
+			metrics.LNURLRequests.WithLabelValues("callback", "busy").Inc()
+			c.JSON(http.StatusOK, LNURLErrorResponse{Status: "ERROR", Reason: tooManyForwardings})
+			return
+		}
+		defer done()
+	}
+
 	// Handle based on mode
 	switch lnConfig.Mode {
 	case "proxy":
@@ -289,8 +300,8 @@ func (h *Handler) forwardedInvoice(ctx context.Context, proxyAddress string, amo
 	if strings.EqualFold(answer.Status, "ERROR") {
 		return nil, providerRefused, errors.New("the provider answered with an error")
 	}
-	if !strings.HasPrefix(strings.ToLower(answer.PR), "ln") {
-		return nil, "Failed to generate invoice", errors.New("the answer holds no invoice")
+	if got, ok := invoiceMsats(answer.PR); !ok || got != amount {
+		return nil, "Failed to generate invoice", fmt.Errorf("no invoice for %d msat in the answer (amount read: %d, %v)", amount, got, ok)
 	}
 	return &answer.LNURLPCallbackResponse, "", nil
 }
@@ -373,6 +384,11 @@ func (h *Handler) handleNWCInvoice(c *gin.Context, ctx context.Context, lnConfig
 		Description: description,
 		Expiry:      3600, // 1 hour expiry
 	})
+	if err == nil {
+		if got, ok := invoiceMsats(invoiceResp.Invoice); !ok || got != amount {
+			err = fmt.Errorf("the wallet's invoice is not for %d msat (amount read: %d, %v)", amount, got, ok)
+		}
+	}
 	if err != nil {
 		slog.Error("NWC make_invoice failed", "username", username, "error", err)
 		metrics.LNURLRequests.WithLabelValues("callback", "nwc_error").Inc()

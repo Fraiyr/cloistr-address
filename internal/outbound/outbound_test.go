@@ -38,7 +38,7 @@ func server(t *testing.T, h http.HandlerFunc) (*httptest.Server, *http.Client) {
 	t.Helper()
 	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
-	return srv, NewTestClient(func(netip.Addr) bool { return true }, trust(srv))
+	return srv, NewTestClient(func(netip.AddrPort) bool { return true }, trust(srv))
 }
 
 func trust(srv *httptest.Server) *x509.CertPool {
@@ -63,7 +63,7 @@ func TestClient_ChecksTheAddressOfARedirectToo(t *testing.T) {
 	defer second.Close()
 	srv, _ := server(t, func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, second.URL, http.StatusFound) })
 	asked := 0
-	client := NewTestClient(func(netip.Addr) bool { asked++; return asked == 1 }, trust(srv))
+	client := NewTestClient(func(netip.AddrPort) bool { asked++; return asked == 1 }, trust(srv))
 	if _, err := Get(context.Background(), client, srv.URL); !errors.Is(err, ErrNotPublic) {
 		t.Errorf("%v, want ErrNotPublic", err)
 	}
@@ -154,5 +154,37 @@ func TestLimitedConn_EndsAtItsLimit(t *testing.T) {
 	b, err := io.ReadAll(&limitedConn{ours, 60})
 	if len(b) != 60 || !errors.Is(err, ErrTooLarge) {
 		t.Errorf("%d bytes, %v; want 60 and ErrTooLarge", len(b), err)
+	}
+}
+
+func TestRules_PortsAndOurOwnAddresses(t *testing.T) {
+	t.Cleanup(func() { denied = nil })
+	if err := SetDenied([]string{"72.0.0.7", " 73.0.0.0/24", "::ffff:74.0.0.1", "2a00:1::/32"}); err != nil {
+		t.Fatal(err)
+	}
+	for addr, want := range map[string][2]bool{ // web, relay
+		"1.1.1.1:443":           {true, true},
+		"1.1.1.1:8443":          {false, true},
+		"1.1.1.1:22":            {false, true},
+		"10.0.0.1:443":          {false, false},
+		"72.0.0.7:443":          {false, false},
+		"[::ffff:72.0.0.7]:443": {false, false},
+		"72.0.0.8:443":          {true, true},
+		"73.0.0.200:443":        {false, false},
+		"74.0.0.1:443":          {false, false},
+		"[2a00:1::5]:443":       {false, false},
+	} {
+		ap := netip.MustParseAddrPort(addr)
+		if got := [2]bool{webAllowed(ap), relayAllowed(ap)}; got != want {
+			t.Errorf("%s: web, relay = %v, want %v", addr, got, want)
+		}
+	}
+	for _, bad := range []string{"", "cloistr.xyz", "1.2.3.4/33", "::ffff:1.2.3.0/120", "fe80::1%eth0"} {
+		if SetDenied([]string{bad}) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if len(denied) != 4 {
+		t.Error("a refused setting replaced the one before")
 	}
 }

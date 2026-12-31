@@ -100,7 +100,7 @@ func walletClient(t *testing.T, reply func(walletSK, clientPK string) string) *C
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
-	c.http = outbound.NewTestWebSocketClient(func(netip.Addr) bool { return true }, roots)
+	c.http = outbound.NewTestWebSocketClient(func(netip.AddrPort) bool { return true }, roots)
 	if err := c.Connect(context.Background()); err != nil {
 		t.Fatal(err)
 	}

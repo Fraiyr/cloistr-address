@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -31,7 +32,7 @@ const (
 )
 
 var (
-	ErrNotPublic = errors.New("not a public address")
+	ErrNotPublic = errors.New("not a public address and port we may open")
 	ErrNotHTTPS  = errors.New("not https")
 	ErrTooLarge  = errors.New("answer too large")
 	ErrRedirects = errors.New("too many redirects")
@@ -40,20 +41,61 @@ var (
 
 // NewClient returns an http.Client with every limit but the size of the
 // answer, which Get applies.
-func NewClient() *http.Client { return newClient(IsPublic, nil, 0) }
+func NewClient() *http.Client { return newClient(webAllowed, nil, 0) }
 
 // NewWebSocketClient returns an http.Client for opening WebSockets, each
 // ended once it has sent us MaxWebSocket bytes.
-func NewWebSocketClient() *http.Client { return newClient(IsPublic, nil, MaxWebSocket) }
+func NewWebSocketClient() *http.Client { return newClient(relayAllowed, nil, MaxWebSocket) }
 
-// NewTestClient is NewClient for a test server: allow stands in for IsPublic
-// and roots for the system's certificates.
-func NewTestClient(allow func(netip.Addr) bool, roots *x509.CertPool) *http.Client {
+// denied are the deployment's own public addresses: a request from inside to
+// one of them may be taken for a trusted one.
+var denied []netip.Prefix
+
+// SetDenied names those addresses, as addresses or ranges. Call it once, at
+// startup, before any request.
+func SetDenied(entries []string) error {
+	var out []netip.Prefix
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		p, err := netip.ParsePrefix(e)
+		if err != nil {
+			a, addrErr := netip.ParseAddr(e)
+			if addrErr != nil || a.Zone() != "" {
+				return fmt.Errorf("%q is not an address or range", e)
+			}
+			a = a.Unmap()
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if p.Addr().Is4In6() {
+			return fmt.Errorf("%q: write it as an IPv4 range", e)
+		}
+		out = append(out, p.Masked())
+	}
+	denied = out
+	return nil
+}
+
+// relayAllowed is the rule for wallet relays, which run on all kinds of ports.
+func relayAllowed(ap netip.AddrPort) bool {
+	return IsPublic(ap.Addr()) && !within(denied, ap.Addr())
+}
+
+// webAllowed is the rule for everything else.
+func webAllowed(ap netip.AddrPort) bool { return ap.Port() == 443 && relayAllowed(ap) }
+
+func within(list []netip.Prefix, a netip.Addr) bool {
+	a = a.Unmap().WithZone("")
+	return slices.ContainsFunc(list, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+// NewTestClient is NewClient for a test server: allow stands in for the rule
+// on addresses and roots for the system's certificates.
+func NewTestClient(allow func(netip.AddrPort) bool, roots *x509.CertPool) *http.Client {
 	return newClient(allow, roots, 0)
 }
 
 // NewTestWebSocketClient is NewWebSocketClient for a test server.
-func NewTestWebSocketClient(allow func(netip.Addr) bool, roots *x509.CertPool) *http.Client {
+func NewTestWebSocketClient(allow func(netip.AddrPort) bool, roots *x509.CertPool) *http.Client {
 	return newClient(allow, roots, MaxWebSocket)
 }
 
@@ -91,7 +133,7 @@ func (c *limitedConn) Read(b []byte) (int, error) {
 }
 
 // newClient's maxRead, when not 0, bounds what one connection may send us.
-func newClient(allow func(netip.Addr) bool, roots *x509.CertPool, maxRead int64) *http.Client {
+func newClient(allow func(netip.AddrPort) bool, roots *x509.CertPool, maxRead int64) *http.Client {
 	dialer := &net.Dialer{
 		Timeout: Timeout,
 		// Runs on the address about to be connected to, after the name was
@@ -99,7 +141,7 @@ func newClient(allow func(netip.Addr) bool, roots *x509.CertPool, maxRead int64)
 		// pass the check and then lead somewhere else.
 		Control: func(_, address string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
-			if err != nil || !allow(ap.Addr()) {
+			if err != nil || !allow(ap) {
 				return ErrNotPublic
 			}
 			return nil
@@ -188,10 +230,5 @@ func IsPublic(a netip.Addr) bool {
 	if !a.IsGlobalUnicast() || a.IsPrivate() {
 		return false // also loopback, link-local, multicast and unspecified
 	}
-	for _, p := range notPublic {
-		if p.Contains(a) {
-			return false
-		}
-	}
-	return true
+	return !within(notPublic, a)
 }

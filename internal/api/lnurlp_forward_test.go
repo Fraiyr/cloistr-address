@@ -38,7 +38,7 @@ func provider(t *testing.T, callback, invoice string) (address string, asked *ht
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 	was := lookups
-	lookups = outbound.NewTestClient(func(netip.Addr) bool { return true }, roots)
+	lookups = outbound.NewTestClient(func(netip.AddrPort) bool { return true }, roots)
 	t.Cleanup(func() { lookups = was })
 	return "alice@" + strings.TrimPrefix(srv.URL, "https://"), asked
 }

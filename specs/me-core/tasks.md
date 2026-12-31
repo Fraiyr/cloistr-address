@@ -28,13 +28,17 @@ An item is done only when it is live and re-checked on the live site (card #618)
   Blocked: R2.4 and R3.6 live re-check.
 - [x] R10.1, dashboard and transfer: the full npub made them about 580 px wide on a phone (me-ui !133).
   Evidence: live 2026-12-30, signed in at 390 px: 0 px over on the dashboard, the confirmation and the result.
-- [ ] R10.1, purchase and success: a long name made them up to 248 px too wide; found by the new CI check `scripts/phone-width-check.cjs`, which measures every page in a real browser (me-ui !134).
+- [x] R10.1, purchase and success: a long name made them up to 248 px too wide; found by the new CI check `scripts/phone-width-check.cjs`, which measures every page in a real browser (me-ui !134).
+  Evidence: live 2026-12-30 with a 23-character name at 390 px: 0 px over on both.
+- [ ] Someone signs out, or another person signs in, while a page is open: nothing of the first person stays, least of all an invoice the next one could pay (me-ui !137).
+  Blocked: merge, then the live proof (sign out in Me closes an open second app).
+- [ ] A `word-word-1234` name is refused as kept for automatic names, not as badly formed (branch fix/reserved-name-reason).
   Blocked: review and deploy.
 
 ## Gaps not yet started
 
 - [ ] R6.2-R6.5, R7.4, R10.4: dashboard states (me-ui !127, live in !131). R6.3, R7.4 and R6.5 passed live: a forced 403 read "That was refused. If it keeps happening, sign out and sign in again."
-  Blocked: two raw texts were left, a dropped connection and a server fault (me-ui !134, in review). R6.2 and R6.4 are covered by tests only.
+  Blocked: two raw texts were left, a dropped connection and a server fault (me-ui !134, live; not forced there). R6.2 and R6.4 are covered by tests only.
 - [x] R10.3: Lookup names the providers it could not reach (me-ui !128, live in !131).
   Evidence: live 2026-12-30, Primal and Snort blocked in the browser: "Could not reach: Primal, Nostr.band, Snort."
 - [x] R1.3: rewritten per the ruling of 2026-12-29; every active address answers.
@@ -56,8 +60,8 @@ An item is done only when it is live and re-checked on the live site (card #618)
 - [x] Safeguard: the migration runner refuses to migrate when its lock is not held by one server session (cloistr-me !78).
   Evidence: live since 2026-12-29 in !79; through a transaction-pooling PgBouncer it refused in 5 of 5 runs.
 
-- [ ] R9.2: releases without a gap. Staging proven (cloistr-config !231): 0 of 4,294 lookups failed through two restarts.
-  Blocked: the production MR in cloistr-config, then the same measurement through the next production release.
+- [x] R9.2: releases without a gap (cloistr-config !231 staging, !232 production).
+  Evidence: staging: 0 of 4,294 lookups failed through two restarts. Production, release of cloistr-me !83, 2026-12-30 19:11:55 to 19:16:28 UTC: 0 of 3,004 requests failed.
 
 ## Cleanup
 

@@ -67,7 +67,7 @@ The lines follow the defaults. Where a decision changes one, it says so.
 - **R6.** For a name given up, the stored wallet connection goes first, then the forwarding address, the relay settings and the display name. They are deleted, not switched off.
 - **R6a.** A kept name SHALL go on without a gap, with its settings.
 - **R7.** WHEN somebody looks an ended name up in Me THE SYSTEM SHALL say "This name is not in use", without saying that there was an account or why it ended.
-- **R8.** WHEN a key of the deleted account is still held by another Cloistr account THE SYSTEM SHALL leave that key's names alone.
+- **R8.** WHEN a key of the deleted account is still held by another Cloistr account THE SYSTEM SHALL leave that key's names alone. "Held" counts ordinary keys and shared (threshold) keys. A share somebody merely imported SHALL NOT count: anybody can import one under a key that is not theirs, and could so keep another person's name alive.
 - **R9.** WHEN mail arrives for an ended name THE SYSTEM SHALL refuse it as for a name that never was ("User unknown"), so that the sender learns of it. Mail does this by itself once Me marks the name as ended.
 - **R9a.** WHEN an ended name was itself of the form `alice+work` THE SYSTEM SHALL go on refusing mail to it, and SHALL NOT let it fall to `alice`, who may be somebody else.
 - **R10.** THE SYSTEM SHALL do all this once, however often it is told, and all of it or nothing.
@@ -87,11 +87,12 @@ This spec builds the second step. The first needs the same kind of call from eve
 
 ### How Me learns of it
 
-- **R15.** WHEN the signer deletes an account THE SYSTEM SHALL write down, in the same database step, that Me must be told: a random deletion number, the time, the public keys nobody else holds, and for each the names to keep, or that nobody could be asked (R2). No user name, no mail address. Me ends every other name of those keys, also one that came after the page was opened.
-- **R16.** THE SYSTEM SHALL send it to Me signed by the signer's own key and repeat it, ever more slowly, until Me answers that it is done. The deletion itself never waits for Me and never fails because of it.
-- **R17.** Me SHALL accept it only from the signer's key, for a request made for Me and unchanged, and only inside the cluster.
-- **R18.** ONCE a day Me SHALL ask the signer for the deletions of the last 30 days and catch up on any it missed. After 30 days, and only when Me has answered, the signer erases its note.
+- **R15.** WHEN the signer deletes an account THE SYSTEM SHALL delete the last keys and the account and write down who must be told in one database step, so that neither happens without the other. The note holds: a random deletion number, the time, the public keys nobody else holds, and for each the names to keep, or that nobody could be asked (R2). Keys and names are read at the start and kept, so that a deletion that stopped half-way can be repeated. No user name, no mail address. Me ends every other name of those keys, also one that came after the page was opened.
+- **R16.** THE SYSTEM SHALL send it, signed by the signer's own service key, to every receiver in its configuration (today: Me) and repeat it to each, ever more slowly, until that one answers that it is done. The deletion itself never waits for a receiver and never fails because of one.
+- **R17.** Me SHALL accept it only from the signer's service key, which Me gets from its configuration (staging and production differ), for a request made for Me and unchanged, and only inside the cluster.
+- **R18.** ONCE a day Me SHALL ask the signer for the deletions still noted and catch up on any it missed. The signer SHALL erase a note 30 days after the last answer, and at the latest after 90 days, answered or not, with an alert if one was missing.
 - **R19.** WHEN a deletion has waited longer than an hour THE SYSTEM SHALL raise an alert: a person was promised that their name is gone.
+- **R19a.** That somebody deleted an account at Cloistr is not public. THE SYSTEM SHALL NOT write it to any log beside a key or a name; Me's audit entry says that the name ended, not why.
 
 ### Names left from before
 

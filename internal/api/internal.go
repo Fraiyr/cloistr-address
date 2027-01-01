@@ -259,6 +259,11 @@ func (h *Handler) verifyAddress(c *gin.Context) {
 		return
 	}
 
+	if address == nil { // nobody has the name
+		c.JSON(http.StatusOK, VerifyAddressResponse{Valid: false})
+		return
+	}
+
 	// Check if the pubkey matches
 	if address.Pubkey != pubkey {
 		slog.Debug("pubkey mismatch for address verification",

@@ -126,14 +126,14 @@ Replaces in `specs/me-core`: the sats prices of R3.3; the Lightning-only checkou
 - **R41.** THE SYSTEM SHALL answer "no plan" and "cannot say" differently. A service SHALL delete nothing on "cannot say", or on an answer older than a day.
 - **R42.** After a plan's end THE SYSTEM SHALL report 30 days of grace for the relay history, and remind the holder at the start and 7 days before its end.
 - **R43.** WHEN Plus starts again in those days THE SYSTEM SHALL end the grace, and nothing is lost.
-- **R44.** After the grace the relay treats the history like everybody's: what is older than 90 days goes. While Plus runs, nothing goes by age. *(The length is to be confirmed by cloistr-relay.)*
+- **R44.** After the grace the relay SHALL treat the history by the same rule as that of people without Plus. While Plus runs, nothing goes by age. *(We describe the free history as 90 days; whether anything goes by age today is not proven. cloistr-relay says what is true, and this line and the pages follow it.)*
 - **R45.** WHEN somebody is over their limit THE SYSTEM SHALL refuse new files at once, accept mail for 30 more days and then refuse it with "mailbox full", so that the sender learns of it. Reading, downloading and deleting always work. *(To be confirmed by cloistr-mail.)*
 
 ### Screens
 
 - **R46.** **Plan**: what you have, until when, what is used, next charge and amount, how it is paid; change, cancel, update the card.
 - **R47.** **Receipts**: every payment and refund with date, thing, dollars, tax, coin amount and rate, seller; each can be saved.
-- **R48.** Notices of this spec SHALL appear in Me, and go to the address the buyer chose for them at the purchase (their Cloistr mail by default).
+- **R48.** Notices of this spec SHALL appear in Me, and go to the address the buyer chose for them at the purchase (their Cloistr mail by default). WHEN a notice cannot be delivered THE SYSTEM SHALL show it in Me at the next visit, on every page until it is read, and try the other way the buyer gave, if any. A notice that the rules ask for before a charge (R19, R24) and that could not be delivered SHALL be shown to an administrator in time to act.
 - **R49.** WHEN plans or receipts cannot be loaded THE SYSTEM SHALL say so, and never show "no plan".
 
 ### Records, deletion, moving over

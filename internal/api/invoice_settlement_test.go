@@ -71,7 +71,7 @@ func (f *invoiceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "boom", http.StatusInternalServerError)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": f.last, "amount": req.Amount.String()})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": f.last, "amount": req.Amount.String(), "currency": "SATS"})
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/payment-methods") {
@@ -103,7 +103,7 @@ func (f *invoiceServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"amount": inv.amount.String(), "status": inv.status, "additionalStatus": inv.additionalStatus,
+		"amount": inv.amount.String(), "currency": "SATS", "status": inv.status, "additionalStatus": inv.additionalStatus,
 	})
 }
 

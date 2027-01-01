@@ -250,12 +250,10 @@ func (h *Handler) verifyAddress(c *gin.Context) {
 
 	// Look up the address by username
 	address, err := h.store.GetAddressByUsername(ctx, username, h.cfg.Domain)
-	if err != nil {
-		slog.Debug("address lookup failed",
-			"username", username,
-			"error", err,
-		)
-		c.JSON(http.StatusOK, VerifyAddressResponse{Valid: false})
+	if err != nil { // "cannot tell" is not "no"
+		slog.Error("address lookup failed", "error", err)
+		c.Header("Retry-After", "30")
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Addresses cannot be checked right now. Try again shortly."})
 		return
 	}
 

@@ -40,7 +40,7 @@ var masks = []struct {
 	// Any address with a scheme: the host stays, since it says what failed.
 	{regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`), maskURL},
 	// Signed headers and sign-in tokens.
-	{regexp.MustCompile(`(?i)\b(bearer|nostr|token|basic)\s+[A-Za-z0-9+/_=.-]{16,}`), func(s string) string { return s[:strings.IndexAny(s, " \t\n")] + " <secret>" }},
+	{regexp.MustCompile(`(?i)\b(bearer|nostr|token|basic)\s+[A-Za-z0-9+/_=.-]{16,}`), func(s string) string { return s[:strings.IndexAny(s, " \t\n\f\r")] + " <secret>" }},
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.?[A-Za-z0-9_-]*`), fixed("<token>")},
 	{regexp.MustCompile(`(?i)\b(password|passwd|secret|api_?key|cookie)(["']?\s*[=:]\s*["']?)[^\s"',;&]+`), func(s string) string { return s[:strings.IndexAny(s, "=:")+1] + "<secret>" }},
 	// name@example.com, and bare Lightning invoices, npub, nsec and the like.
@@ -96,8 +96,17 @@ func Network(s string) string {
 	return p.String()
 }
 
+// unreadable stands for what made the cleaning itself fail: writing a line must
+// never take the service down.
+const unreadable = "(left out: could not be read)"
+
 // Text is s as a line may hold it.
-func Text(s string) string {
+func Text(s string) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = unreadable
+		}
+	}()
 	for _, m := range masks {
 		s = m.find.ReplaceAllStringFunc(s, m.with)
 	}
@@ -153,10 +162,15 @@ func cleanAll(as []slog.Attr) []slog.Attr {
 	return out
 }
 
-func clean(a slog.Attr) (slog.Attr, bool) {
+func clean(a slog.Attr) (out slog.Attr, ok bool) {
 	if dropped[strings.ToLower(a.Key)] {
 		return a, false
 	}
+	defer func() {
+		if recover() != nil {
+			out, ok = slog.String(a.Key, unreadable), true
+		}
+	}()
 	v := a.Value.Resolve()
 	switch v.Kind() {
 	case slog.KindBool, slog.KindInt64, slog.KindUint64, slog.KindFloat64, slog.KindDuration, slog.KindTime:

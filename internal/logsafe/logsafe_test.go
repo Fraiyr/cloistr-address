@@ -74,3 +74,12 @@ func TestLevel(t *testing.T) {
 		t.Errorf("at warn: %s", got)
 	}
 }
+
+// Writing a line must never take the service down.
+func TestNothingPanics(t *testing.T) {
+	for _, s := range []string{"Bearer\rabcdefghijklmnopqrstuvwxyz", "x Nostr\fabcdefghijklmnopqrstuvwxyz"} {
+		if got := Text(s); strings.Contains(got, "abcdefgh") || !strings.Contains(got, "<secret>") {
+			t.Errorf("%q: %s", s, got)
+		}
+	}
+}

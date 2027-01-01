@@ -66,7 +66,15 @@ Two pods run it; a database lock lets one work.
 
 ## For other services
 
-`POST /internal/v1/plans` with up to 500 keys (the internal secret, as today). The answer has `as_of`, and for each key `plan`, `paid_until`, `history_until`. A key without a plan is in the answer with `plan: null`. If Me cannot say, it answers 503 and no list (R41).
+`POST /internal/v1/plans/check` with `{"pubkeys": [...]}`, up to 500, and the internal secret as today. Form agreed with cloistr-relay:
+
+```
+{"as_of": <unix>, "plans": {"<pubkey>": {"plan": "plus"|"free", "paid_until": <unix>|null, "history_kept_until": <unix>|"never_had"}}}
+```
+
+Every key asked for is in the answer. If Me cannot say, it answers 503 and no list (R41).
+
+**Over the limit** (R45): a table `quota_over` with key, `over_since`, `mail_refused_from`. It is written where usage is written (`recordQuotaUsage`), where a grant is given (`Apply`, in the same transaction), and by the hourly pass for plans that ran out. Mail reads it with its own database role; a missing row means "accept".
 
 ## Switches
 

@@ -14,12 +14,14 @@ What you have already decided, in short:
 
 | | Price | By card | Bitcoin or Monero |
 |---|---|---|---|
-| **Free**: 1 GB, all apps, a name of 6 or more letters | $0 | | |
-| **Plus**: 50 GB, longer relay history | $5 a month or $48 a year | renews by itself | 10% less, never renews by itself |
+| **Free**: 1 GB, all apps, a name of 6 or more letters, relay history for at least 90 days | $0 | | |
+| **Plus**: 50 GB, relay history for as long as it runs | $5 a month or $48 a year | renews by itself | 10% less, never renews by itself |
 | A name of 4-5 letters (one is included in a paid year of Plus) | $10 once | yes | yes |
 | A name of 3 letters | $25 once | yes | yes |
 | A name of 2 letters | $100 once | yes | yes |
 | 10 GB more for 30 days | $0.50 | no | yes |
+
+About the history, so that nobody is misled: today nothing is deleted for its age, for anybody. Plus is therefore a promise for later, not a difference people see now. Deleting old notes of free accounts would be a separate decision of yours, with 30 days' notice.
 
 It is built in three steps, and each works alone: **1.** dollar prices and Plus, paid in Bitcoin; **2.** cards; **3.** Monero.
 
@@ -31,13 +33,13 @@ It is built in three steps, and each works alone: **1.** dollar prices and Plus,
 4. **Month to year, year to month.** The new period starts when the paid one ends. Nothing is refunded in the middle, except for our fault or a price rise. The 14-day refund is for the first purchase of Plus; names are not refunded, since they work at once.
 5. **Bitcoin and Monero.** The amount holds for 15 minutes. Too little: pay the rest in that time, or it becomes credit. Too much: the rest becomes credit. Late but in full: it counts. A Monero payment counts after about 20 minutes, and the page need not stay open.
 6. **Refunds by hand.** You press the button; the person gets the dollar value they paid, in the coin they paid with, within 14 days of asking.
-7. **After Plus ends.** Nothing is deleted from Files, but nothing can be added while over 1 GB. Mail still arrives for 30 days. Longer relay history is kept for 30 more days, with a warning before. The included name stays.
+7. **After Plus ends.** Nothing is deleted from Files, but nothing can be added while over 1 GB. Mail still arrives for 30 days, then it is refused as "mailbox full", so that the sender knows; sending still works, without attachments. The same holds for everybody over the limit, with or without a plan before; today Mail refuses nobody. The relay history is promised for 30 more days. The included name stays.
 8. **Deleting an account.** The renewal is stopped first, on the day the person confirms. No refund except within the 14 days. Payment records stay 7 years, with no content of any kind.
 9. **Names we take away.** For breaking the rules or imitating somebody: no refund. By our mistake: refund, or the name back.
 10. **Sales tax.** By card, Stripe is the seller and adds the tax, shown before paying. With Bitcoin and Monero we are the seller, and ask one question: "Will you use this in New York State?", and if so, the ZIP code.
 11. **No wallet.** Credit can only be spent on our own prices: no paying out, no sending on, no way to buy it.
 12. **Who may buy.** From 16. A plan belongs to the key that bought it. Who loses the key loses the plan, as with everything else in Cloistr.
-13. **What is known about a buyer.** Stripe learns name, card and e-mail, and its receipts come from "Link". We keep a random number, what was bought, and the dates. Stripe never learns the Cloistr name or key.
+13. **What is known about a buyer.** Stripe learns name, card and e-mail, and its receipts come from "Link". We keep, with the key that holds the plan: what was bought, the dates, the amounts, a random number that finds the payment, and for the sales tax the place. Stripe never learns the Cloistr name or key.
 
 **Three things I filled in myself**, since no price was given: a second name of 6 or more letters costs $1 once, in Bitcoin or Monero only (today 1,000 sats); the larger storage packs (50 and 100 GB) leave the shop, since Plus is the better offer; the 10% is for Plus only, not for names.
 
@@ -54,7 +56,7 @@ Me sells names and storage packs for fixed amounts of sats, only over Lightning.
 
 In: the price list, orders, plans, providers, the checkout, the screens Plan, Receipts and Cancel, what other services ask Me, and the move from today's prices.
 
-Out: what the relay deletes and when (its own spec, against R40 to R44); deleting an account (`specs/account-deletion`).
+Out: whether and when the relay deletes anything for its age (its own spec and its own decision, against R40 to R44); deleting an account (`specs/account-deletion`).
 
 Replaces in `specs/me-core`: the sats prices of R3.3; the Lightning-only checkout of R4.2; the 60-minute invoice. Everything else there stays, above all that a payment gives its thing once (R5.2 to R5.7).
 
@@ -84,7 +86,7 @@ Replaces in `specs/me-core`: the sats prices of R3.3; the Lightning-only checkou
 - **R14.** WHEN a year of Plus is paid THE SYSTEM SHALL let the holder choose one free name of 4 or 5 letters, once for each paid year, within that year.
 - **R15.** WHEN a holder whose card renews wants to pay with Bitcoin or Monero THE SYSTEM SHALL stop the card renewal first, and then add the new period after the paid one. Nobody SHALL pay twice for the same days.
 - **R16.** WHEN the holder changes between month and year THE SYSTEM SHALL start the new period at the end of the paid one.
-- **R17.** WHEN a renewal fails THE SYSTEM SHALL keep Plus for 14 days from the day of the charge while it is tried again. If a try works, the period counts from the original day.
+- **R17.** WHEN a renewal fails THE SYSTEM SHALL keep Plus for 14 days from the day of the charge while it is tried again. If a try works, the period counts from the original day. The holder is told on the first day and three days before the end, with a way to give another card.
 - **R18.** WHEN a plan paid in Bitcoin or Monero nears its end THE SYSTEM SHALL remind the holder 7 days and 1 day before.
 - **R19.** WHEN a yearly plan is to renew THE SYSTEM SHALL remind the holder 30 days before, with the date, the price and how to cancel.
 
@@ -122,12 +124,13 @@ Replaces in `specs/me-core`: the sats prices of R3.3; the Lightning-only checkou
 
 ### What other services ask
 
-- **R40.** THE SYSTEM SHALL answer inside the cluster, for one key or many at once: which plan, until when it is paid, and until when its longer history is to be kept.
-- **R41.** THE SYSTEM SHALL answer "no plan" and "cannot say" differently. A service SHALL delete nothing on "cannot say", or on an answer older than a day.
+- **R40.** THE SYSTEM SHALL answer inside the cluster, for up to 500 keys at once: which plan, until when it is paid, and until when its history is to be kept (the grace of R42 is already in that date, and a card being tried again counts as running). It names every key it was asked for, and says "never had a plan" in a word, not by an empty field.
+- **R41.** THE SYSTEM SHALL answer "no plan" and "cannot say" differently. A service SHALL delete nothing on "cannot say", for a key missing in the answer, or on an answer older than a day.
 - **R42.** After a plan's end THE SYSTEM SHALL report 30 days of grace for the relay history, and remind the holder at the start and 7 days before its end.
-- **R43.** WHEN Plus starts again in those days THE SYSTEM SHALL end the grace, and nothing is lost.
-- **R44.** After the grace the relay SHALL treat the history by the same rule as that of people without Plus. While Plus runs, nothing goes by age. *(We describe the free history as 90 days; whether anything goes by age today is not proven. cloistr-relay says what is true, and this line and the pages follow it.)*
-- **R45.** WHEN somebody is over their limit THE SYSTEM SHALL refuse new files at once, accept mail for 30 more days and then refuse it with "mailbox full", so that the sender learns of it. Reading, downloading and deleting always work. *(To be confirmed by cloistr-mail.)*
+- **R43.** WHEN Plus starts again in those days THE SYSTEM SHALL end the grace with the payment itself, and nothing is lost.
+- **R44.** THE SYSTEM SHALL promise free accounts a relay history of at least 90 days, and Plus for as long as it runs and 30 days more. It SHALL NOT say anywhere that free accounts lose older notes, as long as the relay deletes none for their age. A storage pack does not lengthen the history.
+- **R45.** WHEN somebody is over their limit, because a plan ended or for the first time, THE SYSTEM SHALL refuse new files at once, and write down for that person since when they are over and from when mail is refused: 30 days later. Both are cleared as soon as they are under the limit again, and with a payment in the same step as the plan or pack it gives.
+- **R45a.** Until that day mail is accepted. From then on it is refused with "552 mailbox full", and sending goes on without attachments. WHEN the two dates cannot be read THE SYSTEM SHALL accept the mail. Reading, downloading and deleting always work. The person is told at the start, 7 days before and on the day.
 
 ### Screens
 
@@ -145,7 +148,7 @@ Replaces in `specs/me-core`: the sats prices of R3.3; the Lightning-only checkou
 
 ## Steps
 
-1. **Groundwork.** Orders and plans apart from the provider; the dollar list; Plus for Bitcoin; the screens; the answer for other services; the relay's longer history. Before the signature only what nobody notices: the seam, and dollar prices stored beside the sats.
+1. **Groundwork.** Orders and plans apart from the provider; the dollar list; Plus for Bitcoin; the screens; the answer for other services; the promise about the relay history. Before the signature only what nobody notices: the seam, and dollar prices stored beside the sats.
 2. **Cards.** Stripe Managed Payments for Plus and names: renewals, failed cards, reversals, refunds.
 3. **Monero.** Through the payment server's plugin, which has one wallet for the whole server.
 
@@ -155,10 +158,11 @@ Replaces in `specs/me-core`: the sats prices of R3.3; the Lightning-only checkou
 - Every message is also delivered twice, in the wrong order, and not at all.
 - On staging, in a browser, by somebody new: buy, find the receipt, cancel, buy again.
 - Once on production for each step: one real purchase by us, then refunded.
-- For the relay: a plan that ends, with the clock moved on; and Me switched off, when nothing may be deleted.
+- For the relay and Mail: a plan that ends, with the clock moved on; somebody who goes over the limit and under it again; and Me switched off, when nothing may be deleted and no mail refused.
 
 ## Risks
 
+- **What people use is not counted rightly yet.** Files in the trash do not count, and attachments are probably charged to Mail itself and not to the person. Both must be closed before step 1 sells Plus: otherwise people pay by a number that is wrong. cloistr-blossom and cloistr-mail are on it.
 - **Stripe refuses names, or us.** Step 2 then covers Plus only, or another company takes its place behind the seam.
 - **Stripe acts as the seller on its own**: it may refund within 60 days without asking us. Hence R26.
 - **People store 50 GB for one month's price and then leave it there.** Nothing is deleted, as decided, so we pay for it. We count it monthly and come back with numbers if it grows.

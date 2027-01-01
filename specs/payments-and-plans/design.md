@@ -76,6 +76,10 @@ Every key asked for is in the answer. If Me cannot say, it answers 503 and no li
 
 **Over the limit** (R45): a table `quota_over` with key, `over_since`, `mail_refused_from`. It is written where usage is written (`recordQuotaUsage`), where a grant is given (`Apply`, in the same transaction), and by the hourly pass for plans that ran out. Mail reads it with its own database role; a missing row means "accept".
 
+- **The date follows the first notice.** Mail reports when it really wrote the first one (`POST /internal/v1/quotas/noticed`, repeatable, the first report counts). `mail_refused_from` is 30 days after that, and empty until then, so nobody is refused who was not told. Whoever pays or gets under the limit loses the row, and with it the report: the next time starts afresh.
+- **One letter, not two.** Mail writes the storage notices into the inbox itself. Me shows them on its pages and sends them only by another way the buyer gave. A fourth notice, one day before, comes on top of the three of R45a.
+- Mail's side: `specs/mail-storage-limit/design.md` (cloistr-mail's draft).
+
 ## Switches
 
 `dollar prices`, `Plus`, `cards`, `Monero`, `registered for sales tax`: each off by default, in the configuration. Plus for coins needs the last one (R11). Turning one off stops new sales only (R35).
@@ -93,9 +97,13 @@ Before the signature, unseen (R53):
 
 Then step 1 (orders, periods, pages, `/internal/v1/plans`), step 2, step 3, as in the requirements.
 
+## The payment server for tests
+
+- **In the test job:** a throwaway BTCPay on a private chain (regtest), started by the job and gone with it: BTCPay, its database, NBXplorer, one Bitcoin node, and two Lightning nodes with a channel, one to be paid and one that pays. The earlier ruling that staging has none stays. Monero's test network joins it in step 3.
+- **On staging, for the walk before step 1 goes live** (to be asked of aegis when step 1 is nearly built): the same set as one small deployment, reachable only from Me on staging and from its browser page; storage of a few GB that may be lost; a store with its own API key and webhook secret, never production's; and a way for us to mine a block and to pay an invoice. To be measured first: memory, and the load on the disk.
+
 ## To be found out before the design is signed
 
-- **Staging has no payment server**, by an earlier ruling. The tests need one on a private chain. Who runs it, and where?
 - Credit against a dollar price needs the rate before the invoice exists. May our BTCPay key read the store's rates?
 - How Monero confirmations are set in the plugin (R33 says ten), and that a 1% tolerance works for it.
 - How Me sends a letter to a Cloistr address, and learns that it did not arrive (R48).

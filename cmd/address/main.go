@@ -12,6 +12,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/api"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/btcpay"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/config"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/logsafe"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/outbound"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/storage"
@@ -19,10 +20,7 @@ import (
 
 func main() {
 	// Setup structured logging
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
-	}))
-	slog.SetDefault(logger)
+	slog.SetDefault(slog.New(logsafe.New(os.Stdout, logsafe.Level(os.Getenv("LOG_LEVEL")))))
 
 	slog.Info("starting cloistr-me")
 
@@ -93,11 +91,13 @@ func main() {
 		// inside the 30 s route, so a slow purchase gets Me's own answer.
 		WriteTimeout: btcpay.PurchaseCallBudget + 2*time.Second,
 		IdleTimeout:  60 * time.Second,
+		// net/http's own complaints name the caller's address.
+		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
 
 	// Start HTTP server in goroutine
 	go func() {
-		slog.Info("starting HTTP server", "address", cfg.Server.Address)
+		slog.Info("starting HTTP server", "listen", cfg.Server.Address)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("HTTP server error", "error", err)
 			os.Exit(1)

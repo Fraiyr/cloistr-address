@@ -20,11 +20,12 @@ import (
 	_ "github.com/lib/pq"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/config"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/logsafe"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/migrate"
 )
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	slog.SetDefault(slog.New(logsafe.New(os.Stdout, logsafe.Level(os.Getenv("LOG_LEVEL")))))
 	if err := run(); err != nil {
 		slog.Error("migrations failed", "error", err)
 		os.Exit(1)

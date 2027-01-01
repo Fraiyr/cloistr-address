@@ -117,7 +117,7 @@ func (h *Handler) adminAuthMiddleware() gin.HandlerFunc {
 				c.AbortWithStatusJSON(http.StatusOK, gin.H{"pubkey": pubkey, "is_platform_admin": false})
 				return
 			}
-			slog.Warn("admin API access denied", "pubkey", safePrefix(pubkey), "path", c.Request.URL.Path)
+			slog.Warn("admin API access denied", "pubkey", safePrefix(pubkey), "route", route(c))
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Not a platform admin"})
 			return
 		}

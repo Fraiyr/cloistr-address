@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/config"
-	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/logsafe"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/logs"
 )
 
 const testPeer, testPeerNet = "10.0.0.5", "10.0.0.0/24"
@@ -20,7 +20,7 @@ func serveAndLog(t *testing.T, method, path string, headers map[string]string) (
 	t.Helper()
 	var buf bytes.Buffer
 	prev := slog.Default()
-	slog.SetDefault(slog.New(logsafe.New(&buf, slog.LevelInfo)))
+	slog.SetDefault(slog.New(logs.New(&buf, slog.LevelInfo)))
 	defer slog.SetDefault(prev)
 
 	h := &Handler{cfg: &config.Config{InternalAPI: config.InternalAPIConfig{Secret: "s3cret"}}}

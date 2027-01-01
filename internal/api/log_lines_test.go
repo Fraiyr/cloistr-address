@@ -13,7 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/btcpay"
-	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/logsafe"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/logs"
 )
 
 // logInto sends every line, at every level, through the service's own handler
@@ -22,7 +22,7 @@ func logInto(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	buf := new(bytes.Buffer)
 	prev := slog.Default()
-	slog.SetDefault(slog.New(logsafe.New(buf, slog.LevelDebug)))
+	slog.SetDefault(slog.New(logs.New(buf, slog.LevelDebug)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	return buf
 }

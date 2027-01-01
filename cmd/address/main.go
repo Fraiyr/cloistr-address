@@ -12,7 +12,7 @@ import (
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/api"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/btcpay"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/config"
-	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/logsafe"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/logs"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/metrics"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/outbound"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/storage"
@@ -20,7 +20,7 @@ import (
 
 func main() {
 	// Setup structured logging
-	slog.SetDefault(slog.New(logsafe.New(os.Stdout, logsafe.Level(os.Getenv("LOG_LEVEL")))))
+	logs.Setup()
 
 	slog.Info("starting cloistr-me")
 

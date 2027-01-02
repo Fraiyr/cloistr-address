@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The chain as it was before version 2, as production has it.
@@ -316,5 +317,27 @@ func TestVerifyAudit_TheEndTakenOff(t *testing.T) {
 	record(t, s, "another five")
 	if r, err := s.VerifyAudit(context.Background(), tip); err != nil || r.OK || len(r.Problems) != 1 || r.Problems[0].ID != tip.ID {
 		t.Errorf("%+v (%v), want entry %d missed", r, err, tip.ID)
+	}
+}
+
+// A check neither waits for a writer nor holds one up.
+func TestVerifyAudit_TakesNoLock(t *testing.T) {
+	s, _ := mixedChain(t)
+	writer, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback() }()
+	if _, err := writer.Exec(`INSERT INTO audit_log (table_name, action) VALUES ('t', 'open')`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if r, err := s.VerifyAudit(ctx); err != nil || !r.OK || r.Entries != 5 {
+		t.Errorf("while an entry is being written: %+v (%v), want the 5 before it", r, err)
+	}
+	var open int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'`).Scan(&open); err != nil || open != 1 {
+		t.Errorf("%d transactions open (%v), want the writer's only", open, err)
 	}
 }

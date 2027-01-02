@@ -32,7 +32,8 @@ func New(r record) *Watch { return &Watch{record: r} }
 // Check checks the record once. Once it has failed it keeps the last good note, so
 // that it goes on failing until somebody has looked.
 func (w *Watch) Check(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	// One read, without the lock that writers wait for; never long.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	r, err := w.record.VerifyAudit(ctx, w.noted...)
 	if errors.Is(err, storage.ErrNoAuditVerify) {

@@ -102,7 +102,8 @@ func (h *Handler) grantCredits(c *gin.Context) {
 		return
 	}
 
-	// All services share one secret, so the name is what the caller says it is.
+	// All services share one secret, so the name is a claim, and the entry says so.
+	// True once each service has a secret of its own.
 	if !serviceName.MatchString(req.Service) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "service is required: the name of the calling service, such as cloistr-relay"})
 		return
@@ -116,7 +117,7 @@ func (h *Handler) grantCredits(c *gin.Context) {
 		ActorType:     "service",
 		SubjectPubkey: req.Pubkey,
 		NewValues:     map[string]any{"amount_sats": req.AmountSats, "reason": req.Reason, "reference_id": req.ReferenceID},
-		Metadata:      map[string]any{"source": "internal", "service": req.Service},
+		Metadata:      map[string]any{"source": "internal", "service": req.Service, "service_proven": false},
 	})
 	if errors.Is(err, storage.ErrAudit) {
 		slog.Error("credits not granted: no audit entry", "service", req.Service, "error", err)

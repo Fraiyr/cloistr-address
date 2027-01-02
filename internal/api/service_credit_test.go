@@ -37,11 +37,11 @@ func TestServiceCredit_IsOnRecord(t *testing.T) {
 	if err := db.QueryRow(`SELECT balance_sats FROM pubkey_credits WHERE pubkey = $1`, pk).Scan(&balance); err != nil || balance != 5 {
 		t.Errorf("balance %d (%v), want 5", balance, err)
 	}
-	if err := db.QueryRow(`SELECT COUNT(*) OVER (), actor_pubkey, signature, actor_type, metadata->>'service', new_values->>'reason'
+	if err := db.QueryRow(`SELECT COUNT(*) OVER (), actor_pubkey, signature, actor_type, (metadata->>'service') || ' proven ' || (metadata->>'service_proven'), new_values->>'reason'
 		FROM audit_log WHERE subject_pubkey = $1 AND action = 'credits.grant'`, pk).Scan(&entries, &actor, &signature, &kind, &service, &reason); err != nil {
 		t.Fatal(err)
 	}
-	if entries != 1 || actor.Valid || signature.Valid || kind != "service" || service != "cloistr-relay" || reason != "relay_bundle" {
+	if entries != 1 || actor.Valid || signature.Valid || kind != "service" || service != "cloistr-relay proven false" || reason != "relay_bundle" {
 		t.Errorf("on record: %d, actor %v, signature %v, %s %s %s", entries, actor, signature, kind, service, reason)
 	}
 }

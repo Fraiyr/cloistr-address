@@ -626,7 +626,7 @@ func (c *cli) cmdTenant(a []string) error {
 	id := fs.String("id", "", "tenant id (e.g. arbiter-fleet)")
 	owner := fs.String("owner", "", "owner pubkey (64 hex)")
 	qtype := fs.String("type", "", "quota type id (e.g. storage_bytes)")
-	limit := fs.Int64("limit", 0, "quota limit in bytes (0 = unlimited)")
+	limit := fs.Int64("limit", 0, "quota limit in bytes, above 0")
 	_ = fs.Parse(a[1:])
 
 	switch a[0] {

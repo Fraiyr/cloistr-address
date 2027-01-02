@@ -524,6 +524,16 @@ func (h *Handler) adminListReserved(c *gin.Context) {
 
 // --- Quotas ---
 
+// refuseIdleQuota answers 400 for a limit that no service asks: setting it would
+// only look like a limit.
+func refuseIdleQuota(c *gin.Context, quotaTypeID string) bool {
+	if storage.QuotaEnforced(quotaTypeID) {
+		return false
+	}
+	c.JSON(http.StatusBadRequest, gin.H{"error": "No service enforces this limit, so it cannot be set. Only storage_bytes is enforced."})
+	return true
+}
+
 type adminSetQuotaRequest struct {
 	Pubkey      string `json:"pubkey" binding:"required"`
 	QuotaTypeID string `json:"quota_type_id" binding:"required"`
@@ -542,6 +552,19 @@ func (h *Handler) adminSetQuota(c *gin.Context) {
 	}
 	if req.Limit < 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "limit must be >= 0 (0 = unlimited)"})
+		return
+	}
+	if refuseIdleQuota(c, req.QuotaTypeID) {
+		return
+	}
+	// A tenant's limit replaces the person's own, which would then do nothing.
+	tenant, err := h.store.QuotaTenant(c.Request.Context(), req.Pubkey, req.QuotaTypeID)
+	if err != nil {
+		abortStore(c, err, "Failed to set quota")
+		return
+	}
+	if tenant != "" {
+		c.JSON(http.StatusConflict, gin.H{"error": "This account's limit is set by its tenant " + tenant + ". Change the tenant's limit instead."})
 		return
 	}
 	actor, sig := adminActor(c)

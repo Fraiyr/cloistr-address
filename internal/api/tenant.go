@@ -174,10 +174,17 @@ func (h *Handler) adminSetTenantQuota(c *gin.Context) {
 	var req struct {
 		TenantID  string `json:"tenant_id" binding:"required"`
 		QuotaType string `json:"quota_type" binding:"required"`
-		Limit     int64  `json:"limit" binding:"required"`
+		Limit     int64  `json:"limit"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request: " + err.Error()})
+		return
+	}
+	if req.Limit <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "limit must be above 0"})
+		return
+	}
+	if refuseIdleQuota(c, req.QuotaType) {
 		return
 	}
 

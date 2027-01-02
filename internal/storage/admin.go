@@ -709,6 +709,33 @@ type QuotaView struct {
 	QuotaLimit   int64 // 0 = unlimited
 	CurrentUsage int64
 	IsOverride   bool // true = row in user_quotas, false = type default
+
+	Unlimited bool   // QuotaLimit is 0
+	Enforced  bool   // false = no service asks this limit, see QuotaEnforced
+	Source    string // whose limit it is: "default", "own" or "tenant"
+	TenantID  string // the tenant, when Source is "tenant"
+}
+
+// QuotaEnforced reports whether any service asks this limit before it acts.
+// signing_requests_daily exists in the database, but nothing counts against it.
+func QuotaEnforced(quotaTypeID string) bool { return quotaTypeID == "storage_bytes" }
+
+// QuotaTenant returns the tenant whose limit applies to pubkey instead of its
+// own, or "". It picks the tenant as effective_quota() does.
+func (s *Storage) QuotaTenant(ctx context.Context, pubkey, quotaTypeID string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT tenant_id FROM tenant_quotas
+		WHERE quota_type_id = $2
+		  AND tenant_id = (SELECT tm.tenant_id FROM tenant_members tm WHERE tm.pubkey = $1 LIMIT 1)
+	`, pubkey, quotaTypeID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("quota tenant: %w", err)
+	}
+	return id, nil
 }
 
 // SetQuota upserts a per-user quota limit. limit 0 = unlimited.
@@ -794,10 +821,13 @@ func (s *Storage) GetQuotas(ctx context.Context, pubkey string) ([]QuotaView, er
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT qt.id, qt.display_name, qt.unit,
 		       eq.quota_limit, eq.current_usage,
-		       (uq.pubkey IS NOT NULL) AS is_override
+		       (uq.pubkey IS NOT NULL) AS is_override,
+		       COALESCE(tq.tenant_id, '')
 		FROM quota_types qt
 		CROSS JOIN LATERAL effective_quota($1, qt.id) eq
 		LEFT JOIN user_quotas uq ON uq.quota_type_id = qt.id AND uq.pubkey = $1
+		LEFT JOIN tenant_quotas tq ON tq.quota_type_id = qt.id
+		     AND tq.tenant_id = (SELECT tm.tenant_id FROM tenant_members tm WHERE tm.pubkey = $1 LIMIT 1)
 		ORDER BY qt.id
 	`, pubkey)
 	if err != nil {
@@ -808,8 +838,17 @@ func (s *Storage) GetQuotas(ctx context.Context, pubkey string) ([]QuotaView, er
 	var out []QuotaView
 	for rows.Next() {
 		var q QuotaView
-		if err := rows.Scan(&q.QuotaTypeID, &q.DisplayName, &q.Unit, &q.QuotaLimit, &q.CurrentUsage, &q.IsOverride); err != nil {
+		if err := rows.Scan(&q.QuotaTypeID, &q.DisplayName, &q.Unit, &q.QuotaLimit, &q.CurrentUsage, &q.IsOverride, &q.TenantID); err != nil {
 			return nil, err
+		}
+		q.Unlimited, q.Enforced = q.QuotaLimit == 0, QuotaEnforced(q.QuotaTypeID)
+		switch {
+		case q.TenantID != "":
+			q.Source = "tenant"
+		case q.IsOverride:
+			q.Source = "own"
+		default:
+			q.Source = "default"
 		}
 		out = append(out, q)
 	}

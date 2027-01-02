@@ -122,7 +122,7 @@ func (s *Storage) Close() error {
 }
 
 // GetAddressByUsername retrieves an active address by username and domain.
-// NIP-05 and LNURLP use this; each (username, domain) is unique among active rows.
+// NIP-05 and LNURLP use this; each (username, domain) is unique, withdrawn rows included.
 func (s *Storage) GetAddressByUsername(ctx context.Context, username, domain string) (*Address, error) {
 	addr := &Address{}
 	err := s.db.QueryRowContext(ctx, `
@@ -334,10 +334,14 @@ func (s *Storage) IsUsernameAvailable(ctx context.Context, username string) (boo
 // reserved for a specific pubkey is available to that pubkey and to nobody
 // else. is_username_available() only refuses reservations with no owner, so
 // the owned case is checked here rather than by changing the shared function.
+// So is a withdrawn name, which that function calls free: its row still holds
+// the name, and a buyer would pay and not get it.
 func (s *Storage) IsUsernameAvailableFor(ctx context.Context, username, pubkey string) (bool, error) {
 	var available bool
 	err := s.db.QueryRowContext(ctx, `
 		SELECT is_username_available($1) AND NOT EXISTS (
+			SELECT 1 FROM addresses WHERE username = LOWER($1)
+		) AND NOT EXISTS (
 			SELECT 1 FROM reserved_usernames
 			WHERE username = LOWER($1)
 			  AND reserved_for_pubkey IS NOT NULL
@@ -849,14 +853,14 @@ func registerAddressTx(ctx context.Context, tx *sql.Tx, username, domain, pubkey
 	err := tx.QueryRowContext(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM addresses
-			WHERE username = $1 AND domain = $2 AND active = true
+			WHERE username = $1 AND domain = $2
 		)
 	`, username, domain).Scan(&exists)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check availability: %w", err)
 	}
 	if exists {
-		return nil, nil // Username taken
+		return nil, nil // Username taken, or withdrawn
 	}
 
 	// Check reserved. A name reserved for this pubkey is theirs to claim.

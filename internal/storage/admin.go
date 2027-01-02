@@ -224,7 +224,9 @@ func (s *Storage) AdminGrantAddress(ctx context.Context, actor, sig, username, d
 // AdminRevokeAddress deactivates an address (soft-delete) and records a ban reason.
 // If the address was primary or nip05_active for its pubkey, and the pubkey still
 // has other active addresses, the oldest remaining address is promoted.
-// Closes the ownership interval.
+// Closes the ownership interval. The withdrawn row keeps the name taken, but is
+// nobody's primary: the one-primary index counts it, so its former owner could
+// have no address again.
 func (s *Storage) AdminRevokeAddress(ctx context.Context, actor, sig, username, domain, reason string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -236,15 +238,24 @@ func (s *Storage) AdminRevokeAddress(ctx context.Context, actor, sig, username, 
 	var prevPubkey string
 	var wasPrimary, wasNIP05Active bool
 	err = tx.QueryRowContext(ctx, `
-		UPDATE addresses SET active = false, ban_reason = $3, updated_at = NOW()
-		WHERE username = $1 AND domain = $2
-		RETURNING id, pubkey, is_primary, nip05_active
+		UPDATE addresses a
+		SET active = false, is_primary = false, nip05_active = false, ban_reason = $3, updated_at = NOW()
+		FROM (
+			SELECT id, is_primary, nip05_active FROM addresses
+			WHERE username = $1 AND domain = $2 FOR UPDATE
+		) was
+		WHERE a.id = was.id
+		RETURNING a.id, a.pubkey, was.is_primary, was.nip05_active
 	`, username, domain, reason).Scan(&id, &prevPubkey, &wasPrimary, &wasNIP05Active)
 	if err == sql.ErrNoRows {
 		return ErrNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("revoke address: %w", err)
+	}
+	// The wallet's stored connection is no use any more, and a secret.
+	if err := clearOwnerSettings(ctx, tx, id); err != nil {
+		return err
 	}
 
 	// Close ownership interval.
@@ -338,7 +349,7 @@ func (s *Storage) AdminTransferAddress(ctx context.Context, actor, sig, username
 	// Transfer and set flags.
 	_, err = tx.ExecContext(ctx, `
 		UPDATE addresses
-		SET pubkey = $2, is_primary = $3, nip05_active = $3,
+		SET pubkey = $2, is_primary = $3 AND active, nip05_active = $3 AND active,
 		    last_transfer_at = NOW(), updated_at = NOW()
 		WHERE id = $1
 	`, id, toPubkey, isFirstForTarget)

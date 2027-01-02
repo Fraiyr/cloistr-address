@@ -182,6 +182,11 @@ func abortStore(c *gin.Context, err error, msg string) {
 		return
 	}
 	slog.Error(msg, "error", err)
+	if errors.Is(err, storage.ErrAuditBusy) {
+		c.Header("Retry-After", "5")
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Nothing was changed: another admin action is being recorded right now. Try again in a moment."})
+		return
+	}
 	if errors.Is(err, storage.ErrAudit) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Nothing was changed: this could not be written to the admin record, and no admin action is done without it. The service's log says why."})
 		return

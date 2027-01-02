@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // ErrNotFound is returned by admin store methods when the target row is absent.
@@ -41,6 +43,13 @@ func toJSON(v any) (any, error) {
 // ErrAudit means that the audit entry could not be written, so the action was
 // not done either.
 var ErrAudit = errors.New("write audit")
+
+// ErrAuditBusy is the ErrAudit of an entry that waited too long for another one:
+// entries are written one at a time, each after the one before it is committed.
+var ErrAuditBusy = fmt.Errorf("%w: another entry is being written", ErrAudit)
+
+// auditWait is how long an entry waits for the one before it.
+const auditWait = "5s"
 
 // audited runs an action and writes its audit entries in one transaction: an
 // admin's action is on record, or it does not happen. Without entries (the same
@@ -98,6 +107,10 @@ func writeAudit(ctx context.Context, tx *sql.Tx, e AuditEntry) error {
 		subjectPubkey = e.SubjectPubkey
 	}
 
+	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '`+auditWait+`'`); err != nil {
+		return fmt.Errorf("%w: %w", ErrAudit, err)
+	}
+
 	actorType := e.ActorType
 	if actorType == "" {
 		actorType = "user"
@@ -110,6 +123,10 @@ func writeAudit(ctx context.Context, tx *sql.Tx, e AuditEntry) error {
 		VALUES ($1, $2, $3, NULLIF($4, ''), $10, $5, $6, $7, NULLIF($8, ''), $9)
 	`, e.TableName, e.RecordID, e.Action, e.ActorPubkey, oldV, newV, meta, e.Signature, subjectPubkey, actorType)
 	if err != nil {
+		var pe *pq.Error
+		if errors.As(err, &pe) && pe.Code == "55P03" { // lock_not_available
+			return fmt.Errorf("%w: %w", ErrAuditBusy, err)
+		}
 		return fmt.Errorf("%w: %w", ErrAudit, err)
 	}
 	return nil

@@ -26,41 +26,54 @@ func TestMakeInvoice_TheWalletsAnswerNeedsNoOK(t *testing.T) {
 	}
 }
 
-// A connection lost after the request went out: nobody can answer on it any
-// more, so the payer hears it now, and the request is not built a second time.
+// A connection lost after the request went out, before the relay's OK or after
+// it: nobody can answer on it any more, so the payer hears it now, and the
+// request is not built a second time.
 func TestMakeInvoice_ALostConnectionIsSaidAtOnce(t *testing.T) {
-	var requests atomic.Int32
-	c := strangeRelay(t, func(w http.ResponseWriter, r *http.Request) {
-		ws, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer func() { _ = ws.CloseNow() }()
-		for {
-			_, data, err := ws.Read(r.Context())
-			if err != nil {
-				return
+	for name, saysOK := range map[string]bool{"before the OK": false, "after the OK": true} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			c := strangeRelay(t, func(w http.ResponseWriter, r *http.Request) {
+				ws, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer func() { _ = ws.CloseNow() }()
+				for {
+					_, data, err := ws.Read(r.Context())
+					if err != nil {
+						return
+					}
+					var msg []json.RawMessage
+					if json.Unmarshal(data, &msg) != nil || len(msg) < 2 || string(msg[0]) != `"EVENT"` {
+						continue
+					}
+					requests.Add(1)
+					if saysOK {
+						var req nostr.Event
+						_ = json.Unmarshal(msg[1], &req)
+						b, _ := json.Marshal([]any{"OK", req.ID, true, ""})
+						_ = ws.Write(r.Context(), websocket.MessageText, b)
+						time.Sleep(100 * time.Millisecond) // the OK is taken first
+					}
+					return
+				}
+			})
+			if err := c.Connect(t.Context()); err != nil {
+				t.Fatal(err)
 			}
-			var msg []json.RawMessage
-			if json.Unmarshal(data, &msg) == nil && len(msg) > 1 && string(msg[0]) == `"EVENT"` {
-				requests.Add(1)
-				return
+			began := time.Now()
+			_, err := makeInvoice(c, 10*time.Second)
+			if !errors.Is(err, ErrNoResponse) {
+				t.Errorf("%v, want ErrNoResponse", err)
 			}
-		}
-	})
-	if err := c.Connect(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	began := time.Now()
-	_, err := makeInvoice(c, 10*time.Second)
-	if !errors.Is(err, ErrNoResponse) {
-		t.Errorf("%v, want ErrNoResponse", err)
-	}
-	if took := time.Since(began); took > 3*time.Second {
-		t.Errorf("took %v", took)
-	}
-	if n := requests.Load(); n != 1 {
-		t.Errorf("%d requests, want 1", n)
+			if took := time.Since(began); took > 3*time.Second {
+				t.Errorf("took %v", took)
+			}
+			if n := requests.Load(); n != 1 {
+				t.Errorf("%d requests, want 1", n)
+			}
+		})
 	}
 }
 
@@ -118,10 +131,7 @@ func TestMakeInvoice_AnAnswerBeforeTheHangUpCounts(t *testing.T) {
 		}
 		c.Close()
 	}
-	// go-nostr cloistr.5.2 itself drops some when the connection closes; with
-	// 5.3 none may be lost.
-	t.Logf("%d of %d lost", lost, tries)
-	if lost > tries/2 {
+	if lost > 0 {
 		t.Errorf("%d of %d invoices that came were reported as failed", lost, tries)
 	}
 }

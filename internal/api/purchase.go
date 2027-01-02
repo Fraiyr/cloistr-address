@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -11,6 +14,7 @@ import (
 
 	nameval "git.aegis-hq.xyz/coldforge/cloistr-common/username"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/auth"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/btcpay"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/storage"
 )
 
@@ -60,20 +64,6 @@ type PurchaseInvoiceResponse struct {
 // CreditBalanceResponse represents user's credit balance
 type CreditBalanceResponse struct {
 	BalanceSats int64 `json:"balance_sats"`
-}
-
-// CreditWithdrawRequest represents a withdrawal request
-type CreditWithdrawRequest struct {
-	AmountSats       int64  `json:"amount_sats" binding:"required,min=1"`
-	LightningAddress string `json:"lightning_address" binding:"required"`
-}
-
-// CreditWithdrawResponse represents a withdrawal response
-type CreditWithdrawResponse struct {
-	WithdrawalID int64  `json:"withdrawal_id"`
-	AmountSats   int64  `json:"amount_sats"`
-	Status       string `json:"status"`
-	Message      string `json:"message"`
 }
 
 // getPurchaseQuote returns a quote for purchasing a username
@@ -144,6 +134,7 @@ func (h *Handler) getPurchaseQuote(c *gin.Context) {
 // Race-based: First payment to complete wins the registration
 // POST /api/v1/purchase/invoice
 func (h *Handler) createPurchaseInvoice(c *gin.Context) {
+	steps := newStepTimer()
 	ctx := c.Request.Context()
 	pubkey := auth.GetPubkey(c)
 
@@ -166,12 +157,13 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 
 	// Validate format
 	if !nameval.IsValidHumanName(username) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid username format"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": invalidNameReason(username)})
 		return
 	}
 
 	// Check availability (informational - race may still occur)
 	available, err := h.store.IsUsernameAvailableFor(ctx, username, pubkey)
+	steps.mark("availability")
 	if err != nil {
 		slog.Error("failed to check username", "username", username, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
@@ -186,6 +178,7 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 	// account is free, later ones are not. Charging off the length-only tier
 	// here would hand out unlimited free names no matter what the quote said.
 	priced, err := h.priceNameFor(ctx, username, pubkey)
+	steps.mark("price")
 	if err != nil {
 		slog.Error("failed to price name", "username", username, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
@@ -269,14 +262,15 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 			return
 		}
 
-		slog.Info("registered address via credits",
+		steps.mark("register")
+		slog.Info("registered address via credits", append([]any{
 			"username", username,
 			"pubkey", pubkey,
 			"credits_used", creditsApplied,
-		)
+		}, steps.attrs()...)...)
 
 		// Auto-configure Lightning proxy if the caller provided an address.
-		h.autoConfigureLightning(ctx, addr.ID, req.LightningAddress, username)
+		h.autoConfigureLightning(ctx, addr.ID, pubkey, req.LightningAddress, username)
 
 		c.JSON(http.StatusCreated, gin.H{
 			"success":        true,
@@ -288,26 +282,62 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 		return
 	}
 
-	// Deduct partial credits now if any
-	if creditsApplied > 0 {
-		err = h.store.DeductCredits(ctx, pubkey, creditsApplied, "purchase_partial", username)
-		if err != nil {
-			slog.Error("failed to deduct partial credits", "pubkey", pubkey, "amount", creditsApplied, "error", err)
-			// Continue anyway - don't fail the invoice creation
-			creditsApplied = 0
-			finalPrice = price
-		}
-	}
-
-	// Check if BTCPay is configured
+	// Check if BTCPay is configured, before any credit is taken.
 	if !h.btcpay.IsConfigured() {
 		slog.Error("BTCPay not configured")
-		// Refund any deducted credits
-		if creditsApplied > 0 {
-			refund(ctx, h, pubkey, creditsApplied, "btcpay_unavailable_refund", username)
-		}
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Payment system unavailable"})
 		return
+	}
+
+	// One purchase, one payable invoice. In one short locked transaction:
+	// use the buyer's order for this name that is under way, or open one.
+	orderID, err := newOrderID()
+	if err != nil {
+		slog.Error("failed to make order id", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
+		return
+	}
+	after := ""
+	for attempt := 1; ; attempt++ {
+		slot, err := h.store.OpenOrFindOrder(ctx, orderID, pubkey, username, creditsApplied,
+			btcpay.InvoiceExpirationMinutes*time.Minute, inFlightOrderAge, after)
+		if err != nil {
+			slog.Error("failed to open order", "pubkey", pubkey, "username", username, "error", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
+			return
+		}
+		if slot.Opened {
+			if slot.CreditSats < creditsApplied {
+				// The credit was spent since it was read: full price.
+				creditsApplied = 0
+				finalPrice = price
+			}
+			break
+		}
+		existing := slot.Existing
+		if slot.InFlight != "" {
+			// Another request (a double press, a second tab) is creating
+			// this name's invoice: wait for it rather than make a second.
+			var ended bool
+			existing, ended = h.waitForOrderInvoice(ctx, slot.InFlight)
+			if ended && attempt < 3 {
+				// Its create failed: go past it and open our own order.
+				after = slot.InFlight
+				continue
+			}
+			if existing == nil {
+				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "A purchase of this name is already being set up. Please try again in a moment.", "retries": true})
+				return
+			}
+		}
+		if h.answerAwaitingInvoice(c, existing, username) {
+			return
+		}
+		if attempt >= 3 {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Lightning is temporarily unavailable, please try again", "retries": true})
+			return
+		}
+		after = existing.OrderID // that invoice cannot be used; go past it
 	}
 
 	// Create BTCPay invoice with metadata for webhook processing.
@@ -319,6 +349,7 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 		MetaKind:          KindAddress,
 		MetaUsername:      username,
 		MetaPubkey:        pubkey,
+		MetaOrderID:       orderID,
 		"credits_applied": creditsApplied,
 		"original_price":  price,
 	}
@@ -326,17 +357,24 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 		metadata[MetaLightningAddress] = *req.LightningAddress
 	}
 
+	steps.mark("credits_and_order")
 	invoice, err := h.btcpay.CreateInvoice(ctx, finalPrice, metadata)
+	steps.mark("create_invoice")
 	if err != nil {
-		slog.Error("failed to create BTCPay invoice",
+		slog.Error("failed to create BTCPay invoice", append([]any{
 			"username", username,
 			"pubkey", pubkey,
 			"amount", finalPrice,
 			"error", err,
-		)
-		// Refund any deducted credits
-		if creditsApplied > 0 {
-			refund(ctx, h, pubkey, creditsApplied, "invoice_creation_failed_refund", username)
+		}, steps.attrs()...)...)
+		// Give the credit back, even if the buyer has gone: BTCPay may have
+		// made the invoice anyway, and if it is ever paid the webhook settles
+		// the order then.
+		h.returnOrderCredit(context.WithoutCancel(ctx), orderID)
+		// No invoice will come for this order: a press right after must not
+		// wait for it.
+		if err := h.store.EndOrderAttempt(context.WithoutCancel(ctx), orderID); err != nil {
+			slog.Error("failed to end order attempt", "order_id", orderID, "error", err)
 		}
 		// Distinguish "the Lightning backend is having a moment" from "this
 		// request was wrong". The first is transient, retrying genuinely works,
@@ -346,27 +384,49 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 		return
 	}
 
-	// Get payment methods to retrieve BOLT11 invoice
-	var paymentRequest string
-	methods, err := h.btcpay.GetInvoicePaymentMethods(ctx, invoice.ID)
-	if err != nil {
-		slog.Warn("failed to get payment methods", "invoice_id", invoice.ID, "error", err)
-	} else {
-		for _, m := range methods {
-			if m.PaymentMethod == "BTC-LightningNetwork" {
-				paymentRequest = m.Destination
-				break
-			}
-		}
+	// Record the invoice on the order. If this fails the order is still
+	// settled by the invoice's webhooks; only the abandoned-order sweep may
+	// return its credit early, and settling takes it again if it is paid.
+	if err := h.store.SetOrderInvoice(context.WithoutCancel(ctx), orderID, invoice.ID); err != nil {
+		slog.Error("failed to record order invoice", "order_id", orderID, "invoice_id", invoice.ID, "error", err)
 	}
 
-	slog.Info("created BTCPay invoice",
+	// Get payment methods to retrieve BOLT11 invoice
+	steps.mark("record_invoice")
+	methods, err := h.btcpay.GetInvoicePaymentMethods(ctx, invoice.ID)
+	steps.mark("payment_methods")
+	if err != nil {
+		// Same answer as a missing payment request, but logged as what it is.
+		slog.Error("failed to get the invoice's payment methods", append([]any{
+			"username", username, "invoice_id", invoice.ID, "order_id", orderID, "error", err,
+		}, steps.attrs()...)...)
+		h.returnOrderCredit(context.WithoutCancel(ctx), orderID)
+		writeInvoiceError(c, fmt.Errorf("invoice %s payment methods: %w: %w",
+			invoice.ID, btcpay.ErrPaymentMethodUnavailable, err))
+		return
+	}
+	paymentRequest := btcpay.LightningPaymentRequest(methods)
+	// The page can only take a Lightning payment. Without a payment request
+	// there is nothing to pay, so this is the same retryable 503 as a
+	// Lightning timeout, with the credit given back. The invoice stays with
+	// BTCPay; if it is ever paid, the webhook settles the order then.
+	if paymentRequest == "" {
+		slog.Error("invoice has no Lightning payment request", append([]any{
+			"username", username, "invoice_id", invoice.ID, "order_id", orderID, "payment_methods", len(methods),
+		}, steps.attrs()...)...)
+		h.returnOrderCredit(context.WithoutCancel(ctx), orderID)
+		writeInvoiceError(c, fmt.Errorf("invoice %s has no Lightning payment request: %w",
+			invoice.ID, btcpay.ErrPaymentMethodUnavailable))
+		return
+	}
+
+	slog.Info("created BTCPay invoice", append([]any{
 		"username", username,
 		"pubkey", pubkey,
 		"amount_sats", finalPrice,
 		"credits_applied", creditsApplied,
 		"invoice_id", invoice.ID,
-	)
+	}, steps.attrs()...)...)
 
 	response := PurchaseInvoiceResponse{
 		InvoiceID:      invoice.ID,
@@ -398,66 +458,13 @@ func (h *Handler) getCredits(c *gin.Context) {
 	})
 }
 
-// withdrawCredits initiates a credit withdrawal to a Lightning address
+// withdrawCredits refuses every withdrawal, before touching the balance: there
+// is no payout behind it, so accepting one would take the credits and pay nobody.
 // POST /api/v1/credits/withdraw
 func (h *Handler) withdrawCredits(c *gin.Context) {
-	ctx := c.Request.Context()
-	pubkey := auth.GetPubkey(c)
-
-	var req CreditWithdrawRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request: " + err.Error()})
-		return
-	}
-
-	// Validate Lightning address format
-	if !isValidLightningAddress(req.LightningAddress) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid Lightning address format"})
-		return
-	}
-
-	// Check minimum withdrawal (must cover potential routing fees)
-	const minWithdrawal = 100 // 100 sats minimum
-	if req.AmountSats < minWithdrawal {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":   "Withdrawal amount too small",
-			"minimum": minWithdrawal,
-		})
-		return
-	}
-
-	// Create withdrawal request (atomically deducts credits)
-	withdrawal, err := h.store.CreateWithdrawalRequest(ctx, pubkey, req.AmountSats, req.LightningAddress)
-	if err != nil {
-		if errors.Is(err, storage.ErrInsufficientCredits) {
-			credits, _ := h.store.GetCredits(ctx, pubkey)
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":          "Insufficient credits",
-				"available_sats": credits,
-				"requested_sats": req.AmountSats,
-			})
-			return
-		}
-		slog.Error("failed to create withdrawal", "pubkey", pubkey, "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
-		return
-	}
-
-	slog.Info("created withdrawal request",
-		"withdrawal_id", withdrawal.ID,
-		"pubkey", pubkey,
-		"amount_sats", req.AmountSats,
-		"lightning_address", req.LightningAddress,
-	)
-
-	// TODO: Queue withdrawal for processing via LND
-	// For now, the withdrawal is in "pending" state
-
-	c.JSON(http.StatusAccepted, CreditWithdrawResponse{
-		WithdrawalID: withdrawal.ID,
-		AmountSats:   withdrawal.AmountSats,
-		Status:       withdrawal.Status,
-		Message:      "Withdrawal request created. Payment will be processed shortly.",
+	c.JSON(http.StatusServiceUnavailable, gin.H{
+		"error": "Withdrawals are not available yet. Your credits have not been touched, and you can still spend them on addresses.",
+		"code":  "withdrawals_unavailable",
 	})
 }
 
@@ -468,6 +475,29 @@ func (h *Handler) withdrawCredits(c *gin.Context) {
 // logs to reconcile from — and one of them told the user "Credits have been
 // refunded" regardless. The ERROR line carries enough to replay the credit by
 // hand.
+// newOrderID names an address order. It travels in the invoice metadata.
+func newOrderID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "ord_" + hex.EncodeToString(b), nil
+}
+
+// returnOrderCredit gives an order's credit back. A failure is logged at
+// ERROR: the credit stays with the order, and the invoice's expiry webhook
+// tries again.
+func (h *Handler) returnOrderCredit(ctx context.Context, orderID string) {
+	returned, err := h.store.ReturnOrderCredit(ctx, orderID)
+	if err != nil {
+		slog.Error("failed to return order credit", "order_id", orderID, "error", err)
+		return
+	}
+	if returned > 0 {
+		slog.Info("order credit returned", "order_id", orderID, "amount_sats", returned)
+	}
+}
+
 func refund(ctx context.Context, h *Handler, pubkey string, amount int64, reason, username string) bool {
 	if err := h.store.AddCredits(ctx, pubkey, amount, reason, username); err != nil {
 		slog.Error("REFUND FAILED - credits owed to user",
@@ -487,11 +517,11 @@ func refund(ctx context.Context, h *Handler, pubkey string, amount int64, reason
 // configure lightning manually via PUT /api/v1/addresses/lightning, which is
 // no worse than the status quo. We log at WARN, not ERROR, because the address
 // itself was registered successfully.
-func (h *Handler) autoConfigureLightning(ctx context.Context, addressID int64, lnAddress *string, username string) {
+func (h *Handler) autoConfigureLightning(ctx context.Context, addressID int64, owner string, lnAddress *string, username string) {
 	if lnAddress == nil || *lnAddress == "" {
 		return
 	}
-	err := h.store.UpsertLightningConfig(ctx, addressID, "proxy", *lnAddress)
+	err := h.store.UpsertLightningConfig(ctx, addressID, owner, "proxy", *lnAddress)
 	if err != nil {
 		slog.Warn("failed to auto-configure lightning proxy on registration",
 			"address_id", addressID,
@@ -505,4 +535,87 @@ func (h *Handler) autoConfigureLightning(ctx context.Context, addressID int64, l
 		"username", username,
 		"lightning_address", *lnAddress,
 	)
+}
+
+// answerAwaitingInvoice answers a repeat purchase with the buyer's invoice
+// for the name that still awaits payment, and reports whether it answered.
+// An invoice already paid and being confirmed answers 409 instead: a second
+// invoice would take the money twice. An expired or invalid one is left to
+// its webhook, and the purchase goes ahead with a new order.
+func (h *Handler) answerAwaitingInvoice(c *gin.Context, order *storage.AwaitingOrder, username string) bool {
+	ctx := c.Request.Context()
+	lookup, cancel := context.WithTimeout(ctx, btcpay.AwaitingInvoiceTimeout)
+	defer cancel()
+	invoice, err := h.btcpay.GetInvoice(lookup, order.InvoiceID)
+	if err != nil {
+		slog.Error("failed to look up the awaiting invoice", "invoice_id", order.InvoiceID, "order_id", order.OrderID, "error", err)
+		writeInvoiceError(c, fmt.Errorf("look up awaiting invoice %s: %w: %w", order.InvoiceID, btcpay.ErrPaymentMethodUnavailable, err))
+		return true
+	}
+	switch invoice.Status {
+	case btcpay.StatusNew:
+		amountSats, err := invoice.Sats()
+		if err != nil {
+			slog.Error("the awaiting invoice is not in sats", "invoice_id", order.InvoiceID, "order_id", order.OrderID, "error", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
+			return true
+		}
+		methods, err := h.btcpay.GetInvoicePaymentMethods(lookup, order.InvoiceID)
+		if err != nil {
+			slog.Error("failed to get the awaiting invoice's payment methods", "invoice_id", order.InvoiceID, "order_id", order.OrderID, "error", err)
+			writeInvoiceError(c, fmt.Errorf("awaiting invoice %s payment methods: %w: %w", order.InvoiceID, btcpay.ErrPaymentMethodUnavailable, err))
+			return true
+		}
+		pr := btcpay.LightningPaymentRequest(methods)
+		if pr == "" {
+			// BTCPay answered, and this invoice will never be payable: give
+			// its order's credit back (once) and let a new purchase go ahead.
+			// The old invoice stays with BTCPay; if it is ever paid, the
+			// webhook or the reconcile pass still settles it once.
+			slog.Warn("awaiting invoice has no Lightning payment request; opening a new order",
+				"invoice_id", order.InvoiceID, "order_id", order.OrderID)
+			h.returnOrderCredit(context.WithoutCancel(ctx), order.OrderID)
+			return false
+		}
+		slog.Info("returned the invoice still awaiting payment", "invoice_id", order.InvoiceID, "order_id", order.OrderID)
+		c.JSON(http.StatusCreated, PurchaseInvoiceResponse{
+			InvoiceID:      order.InvoiceID,
+			Username:       username,
+			AmountSats:     amountSats,
+			CreditsApplied: order.CreditSats,
+			PaymentRequest: pr,
+			ExpiresAt:      time.Unix(invoice.ExpirationTime, 0).Format(time.RFC3339),
+		})
+		return true
+	case btcpay.StatusProcessing, btcpay.StatusSettled:
+		c.JSON(http.StatusConflict, gin.H{"error": "A payment for this name is already being confirmed. It can take a few minutes."})
+		return true
+	}
+	return false
+}
+
+// inFlightOrderAge: an open order with no invoice yet, younger than this, is
+// another request still creating its invoice. Older, it was abandoned (the
+// sweep returns its credit) and a new order opens.
+const inFlightOrderAge = btcpay.PurchaseCallBudget + 5*time.Second
+
+// waitForOrderInvoice waits for another request to record its order's
+// invoice, as long as a create can take, and returns it; ended is true as
+// soon as that request's create failed.
+func (h *Handler) waitForOrderInvoice(ctx context.Context, orderID string) (order *storage.AwaitingOrder, ended bool) {
+	deadline := time.Now().Add(btcpay.PurchaseCallBudget - btcpay.AwaitingInvoiceTimeout)
+	for {
+		o, ended, err := h.store.OrderInvoice(ctx, orderID)
+		if err == nil && (o != nil || ended) {
+			return o, ended
+		}
+		if time.Now().After(deadline) {
+			return nil, false
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }

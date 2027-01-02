@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -18,6 +19,22 @@ type Config struct {
 	InternalAPI   InternalAPIConfig
 	EmailInternal EmailInternalConfig
 	NWC           NWCConfig
+	// NIP98Origins are the origins (scheme://host) a NIP-98 signed URL may
+	// name. NIP98_ORIGINS, comma-separated; default DefaultNIP98Origins(Domain).
+	NIP98Origins []string
+	// DeniedAddrs are this deployment's own public addresses, never opened for
+	// a user. SAFEFETCH_DENIED_ADDRS, comma-separated, or "none".
+	DeniedAddrs []string
+	// OwnRelays are hosts at those addresses that a wallet may still use as its
+	// relay. SAFEFETCH_ALLOWED_HOSTS, comma-separated exact names. For wallet
+	// connections only, never for payment providers.
+	OwnRelays []string
+}
+
+// DefaultNIP98Origins are the hosts that route the API to this service:
+// me.<domain> and the bare domain, over https.
+func DefaultNIP98Origins(domain string) []string {
+	return []string{"https://me." + domain, "https://" + domain}
 }
 
 // EmailInternalConfig points at cloistr-email's internal domain-admin API.
@@ -109,6 +126,16 @@ func Load() (*Config, error) {
 		},
 	}
 
+	cfg.NIP98Origins = getEnvSlice("NIP98_ORIGINS", DefaultNIP98Origins(cfg.Domain))
+
+	if denied := strings.TrimSpace(os.Getenv("SAFEFETCH_DENIED_ADDRS")); denied == "" {
+		slog.Warn("SAFEFETCH_DENIED_ADDRS is not set: this deployment's own public addresses are not refused for outgoing lookups")
+	} else if denied != "none" {
+		cfg.DeniedAddrs = strings.Split(denied, ",")
+	}
+
+	cfg.OwnRelays = getEnvSlice("SAFEFETCH_ALLOWED_HOSTS", nil)
+
 	// Validate required fields
 	if cfg.Database.Password == "" {
 		return nil, fmt.Errorf("DB_PASSWORD is required")
@@ -117,13 +144,24 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
-// ConnectionString returns the PostgreSQL connection string
+// ConnectionString is the PostgreSQL connection string.
 func (c *DatabaseConfig) ConnectionString() string {
-	return fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		c.Host, c.Port, c.User, c.Password, c.Database, c.SSLMode,
-	)
+	return c.ConnectionStringWithoutPassword() + " password=" + dsnValue(c.Password)
 }
+
+// ConnectionStringWithoutPassword is for psql, whose command line others on
+// the machine can read.
+func (c *DatabaseConfig) ConnectionStringWithoutPassword() string {
+	return fmt.Sprintf("host=%s port=%d user=%s dbname=%s sslmode=%s",
+		dsnValue(c.Host), c.Port, dsnValue(c.User), dsnValue(c.Database), dsnValue(c.SSLMode))
+}
+
+var dsnEscape = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+// dsnValue quotes v: unquoted, a space ends it and the rest is read as further
+// settings, which the driver also quotes in its error. The same as
+// cloistr-common's pgdsn.Value; take that once it is released.
+func dsnValue(v string) string { return "'" + dsnEscape.Replace(v) + "'" }
 
 func getEnv(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {

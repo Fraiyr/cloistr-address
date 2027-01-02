@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -65,16 +67,71 @@ type Invoice struct {
 	Metadata             map[string]interface{} `json:"metadata"`
 }
 
-// InvoicePaymentMethod represents payment details for an invoice
+// ErrNotInSats is an invoice priced in something other than sats, where sats
+// were asked for.
+var ErrNotInSats = errors.New("btcpay: invoice is not priced in sats")
+
+// Sats is the invoice's price in sats. It refuses any other currency: the
+// number of a 10 dollar invoice, taken for sats, would credit its buyer 10 sats.
+func (i *Invoice) Sats() (int64, error) {
+	if i.Currency != currencySats {
+		return 0, fmt.Errorf("invoice %s, currency %q: %w", i.ID, i.Currency, ErrNotInSats)
+	}
+	return int64(i.Amount), nil
+}
+
+const currencySats = "SATS"
+
+// InvoicePaymentMethod represents payment details for an invoice.
+//
+// BTCPay 2.x renamed the identifying field: it answers "paymentMethodId" with
+// "BTC-LN", where 1.x answered "paymentMethod" with "BTC-LightningNetwork".
+// Both are decoded so the BOLT11 is found whichever version is answering.
 type InvoicePaymentMethod struct {
-	PaymentMethod     string `json:"paymentMethod"`
-	Destination       string `json:"destination"` // BOLT11 invoice for Lightning
+	PaymentMethodID   string `json:"paymentMethodId"` // BTCPay 2.x, e.g. "BTC-LN"
+	PaymentMethod     string `json:"paymentMethod"`   // BTCPay 1.x, e.g. "BTC-LightningNetwork"
+	Destination       string `json:"destination"`     // BOLT11 invoice for Lightning
 	PaymentLink       string `json:"paymentLink"`
 	Rate              string `json:"rate"`
 	PaymentMethodPaid string `json:"paymentMethodPaid"`
 	TotalPaid         string `json:"totalPaid"`
 	Due               string `json:"due"`
 	Amount            string `json:"amount"`
+}
+
+// IsLightning reports whether this payment method is BTC over Lightning, under
+// either BTCPay's 2.x id ("BTC-LN") or its 1.x id ("BTC-LightningNetwork").
+func (m InvoicePaymentMethod) IsLightning() bool {
+	for _, id := range []string{m.PaymentMethodID, m.PaymentMethod} {
+		switch id {
+		case "BTC-LN", "BTC-LightningNetwork":
+			return true
+		}
+	}
+	return false
+}
+
+// Name is the method's id as BTCPay gave it: the 2.x id, else the 1.x one.
+func (m InvoicePaymentMethod) Name() string {
+	if m.PaymentMethodID != "" {
+		return m.PaymentMethodID
+	}
+	return m.PaymentMethod
+}
+
+// LightningPaymentRequest returns the BOLT11 of the first Lightning payment
+// method that carries one, or "" if there is none.
+//
+// Matching only the 1.x id is what broke purchases after the upgrade to
+// BTCPay 2.4: the invoice HAD a BOLT11, listed under "BTC-LN", and every
+// purchase answered with an empty payment request.
+func LightningPaymentRequest(methods []InvoicePaymentMethod) string {
+	for _, m := range methods {
+		if m.IsLightning() && m.Destination != "" {
+			return m.Destination
+		}
+	}
+	return ""
 }
 
 // WebhookEvent represents a webhook notification from BTCPay
@@ -90,6 +147,7 @@ type WebhookEvent struct {
 	Metadata           map[string]interface{} `json:"metadata,omitempty"`
 	ManuallyMarked     bool                   `json:"manuallyMarked,omitempty"`
 	OverPaid           bool                   `json:"overPaid,omitempty"`
+	AfterExpiration    bool                   `json:"afterExpiration,omitempty"` // InvoicePaymentSettled: paid after the invoice expired
 }
 
 // Invoice status constants
@@ -99,6 +157,9 @@ const (
 	StatusExpired    = "Expired"
 	StatusInvalid    = "Invalid"
 	StatusSettled    = "Settled"
+
+	// AdditionalStatusPaidLate: an expired invoice paid in full afterwards.
+	AdditionalStatusPaidLate = "PaidLate"
 )
 
 // Webhook event types
@@ -109,6 +170,7 @@ const (
 	EventInvoiceExpired         = "InvoiceExpired"
 	EventInvoiceSettled         = "InvoiceSettled"
 	EventInvoiceInvalid         = "InvoiceInvalid"
+	EventInvoicePaymentSettled  = "InvoicePaymentSettled"
 )
 
 // NewClient creates a new BTCPay client
@@ -152,11 +214,16 @@ func (c *Client) IsConfigured() bool {
 // words when it does not fit.
 //
 // Sizing: a healthy create measured 1.2s–7.7s against the production store, and
-// BTCPay's own Lightning reply budget is 5s. perAttemptTimeout is generous for
-// the happy path; invoiceBudget leaves room for one retry plus the handler.
+// BTCPay's own Lightning reply budget is 5s. On 2026-12-29, during a storage
+// stall, LND missed that 5s, BTCPay answered the "payment method unavailable"
+// 400, and the slowest purchase that still succeeded took 14.3s (card #618).
+// So an attempt may take 9.5s (a 9.3s success after a 5s 400), one retry is
+// made, and invoiceBudget fits a slow 400 plus a whole retry. With the
+// payment-methods lookup the whole call stays inside the 30s route
+// (PurchaseCallBudget, checked by TestBudget_FitsTheMeasuredSlowPurchase).
 const (
-	invoiceBudget      = 15 * time.Second
-	perAttemptTimeout  = 7 * time.Second
+	invoiceBudget      = 19500 * time.Millisecond
+	perAttemptTimeout  = 9500 * time.Millisecond
 	transientRetryWait = 500 * time.Millisecond
 
 	// Hard cap on attempts, independent of the clock.
@@ -165,8 +232,25 @@ const (
 	// dozens of attempts inside the budget. A test measured 30 in 200ms. That
 	// is a retry storm aimed at a Lightning node that is already struggling —
 	// precisely the wrong response to the failure we are retrying.
-	maxInvoiceAttempts = 3
+	maxInvoiceAttempts = 2
 )
+
+// RouteTimeout is the cluster route's limit in front of Me (the OpenShift
+// router's default 30 s; the cloistr-me-api route sets no timeout). A call
+// that runs past it reaches the buyer as a gateway error, not Me's answer.
+const RouteTimeout = 30 * time.Second
+
+// paymentMethodsTimeout bounds the follow-up lookup of the BOLT11.
+const paymentMethodsTimeout = 5 * time.Second
+
+// AwaitingInvoiceTimeout bounds the look at a buyer's awaiting invoice
+// (status and payment request) before a new purchase (!71). Two quick reads.
+const AwaitingInvoiceTimeout = 3 * time.Second
+
+// PurchaseCallBudget is the longest a purchase spends talking to BTCPay:
+// the look at an awaiting invoice, the create (with its retry) and the
+// payment-methods lookup.
+const PurchaseCallBudget = AwaitingInvoiceTimeout + invoiceBudget + paymentMethodsTimeout
 
 // ErrPaymentMethodUnavailable is BTCPay refusing to build the Lightning payment
 // method because LND did not answer in time.
@@ -213,6 +297,21 @@ func isTransientLNFailure(status int, body string) bool {
 		strings.Contains(body, "Payment method unavailable")
 }
 
+// errorCode is what BTCPay's own codes look like, such as invoice-not-found.
+var errorCode = regexp.MustCompile(`^[a-z][a-z0-9-]{1,60}$`)
+
+// refused is the error for an answer that is not a success. It leaves out
+// BTCPay's text, which quotes the order, and so a person, into our log.
+func refused(status int, body []byte) error {
+	var answer struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &answer) != nil || !errorCode.MatchString(answer.Code) {
+		return fmt.Errorf("BTCPay returned status %d, no code", status)
+	}
+	return fmt.Errorf("BTCPay returned status %d, code %s", status, answer.Code)
+}
+
 // send performs one BTCPay request within the caller's deadline.
 func (c *Client) send(ctx context.Context, method, url string, body []byte) (int, []byte, error) {
 	var rdr io.Reader
@@ -241,6 +340,10 @@ func (c *Client) send(ctx context.Context, method, url string, body []byte) (int
 	return resp.StatusCode, respBody, nil
 }
 
+// InvoiceExpirationMinutes is how long an invoice made by CreateInvoice can
+// be paid before it expires.
+const InvoiceExpirationMinutes = 60
+
 // CreateInvoice creates a new invoice for the specified amount in satoshis.
 //
 // Retries ONLY ErrPaymentMethodUnavailable, and only while the budget allows a
@@ -250,12 +353,12 @@ func (c *Client) send(ctx context.Context, method, url string, body []byte) (int
 func (c *Client) CreateInvoice(ctx context.Context, amountSats int64, metadata map[string]interface{}) (*Invoice, error) {
 	req := InvoiceRequest{
 		Amount:   amountSats,
-		Currency: "SATS",
+		Currency: currencySats,
 		Metadata: metadata,
 		Checkout: &InvoiceCheckout{
 			SpeedPolicy:       "HighSpeed",                      // Immediate confirmation for Lightning
 			PaymentMethods:    []string{"BTC-LightningNetwork"}, // Lightning only
-			ExpirationMinutes: 60,                               // 1 hour
+			ExpirationMinutes: InvoiceExpirationMinutes,
 		},
 	}
 
@@ -294,10 +397,10 @@ func (c *Client) CreateInvoice(ctx context.Context, amountSats int64, metadata m
 		}
 
 		if !isTransientLNFailure(status, string(respBody)) {
-			return nil, fmt.Errorf("BTCPay returned status %d: %s", status, string(respBody))
+			return nil, refused(status, respBody)
 		}
 
-		lastErr := fmt.Errorf("%w (attempt %d): %s", ErrPaymentMethodUnavailable, attempt, string(respBody))
+		lastErr := fmt.Errorf("%w (attempt %d): %w", ErrPaymentMethodUnavailable, attempt, refused(status, respBody))
 		slog.Warn("btcpay lightning unavailable, retrying if budget allows",
 			"attempt", attempt, "status", status)
 
@@ -330,7 +433,7 @@ func (c *Client) GetInvoice(ctx context.Context, invoiceID string) (*Invoice, er
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("BTCPay returned status %d: %s", status, string(respBody))
+		return nil, refused(status, respBody)
 	}
 
 	var invoice Invoice
@@ -342,7 +445,7 @@ func (c *Client) GetInvoice(ctx context.Context, invoiceID string) (*Invoice, er
 
 // GetInvoicePaymentMethods retrieves payment methods for an invoice (includes BOLT11)
 func (c *Client) GetInvoicePaymentMethods(ctx context.Context, invoiceID string) ([]InvoicePaymentMethod, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.attemptTimeout)
+	ctx, cancel := context.WithTimeout(ctx, paymentMethodsTimeout)
 	defer cancel()
 
 	url := fmt.Sprintf("%s/api/v1/stores/%s/invoices/%s/payment-methods", c.baseURL, c.storeID, invoiceID)
@@ -351,7 +454,7 @@ func (c *Client) GetInvoicePaymentMethods(ctx context.Context, invoiceID string)
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("BTCPay returned status %d: %s", status, string(respBody))
+		return nil, refused(status, respBody)
 	}
 
 	var methods []InvoicePaymentMethod
@@ -384,4 +487,49 @@ func (c *Client) ParseWebhookEvent(body []byte) (*WebhookEvent, error) {
 		return nil, fmt.Errorf("failed to unmarshal webhook: %w", err)
 	}
 	return &event, nil
+}
+
+// AdditionalStatusPaidPartial: an invoice paid in part.
+const AdditionalStatusPaidPartial = "PaidPartial"
+
+// PaidSats is what has been paid towards an invoice priced in SATS, by all
+// payment methods together. BTCPay gives each method's totalPaid (the
+// invoice's total, in that method's currency) and its rate to the invoice's
+// currency; the largest product is taken, rounded down. It looks the invoice
+// up first, since the rates alone do not say that currency is sats.
+func (c *Client) PaidSats(ctx context.Context, invoiceID string) (int64, error) {
+	invoice, err := c.GetInvoice(ctx, invoiceID)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := invoice.Sats(); err != nil {
+		return 0, err
+	}
+	methods, err := c.GetInvoicePaymentMethods(ctx, invoiceID)
+	if err != nil {
+		return 0, err
+	}
+	var paid int64
+	for _, m := range methods {
+		total, ok := new(big.Rat).SetString(m.TotalPaid)
+		if !ok {
+			return 0, fmt.Errorf("payment method %s: totalPaid %q", m.Name(), m.TotalPaid)
+		}
+		if total.Sign() == 0 {
+			continue
+		}
+		rate, ok := new(big.Rat).SetString(m.Rate)
+		if !ok || rate.Sign() <= 0 {
+			return 0, fmt.Errorf("payment method %s: rate %q", m.Name(), m.Rate)
+		}
+		sats := new(big.Rat).Mul(total, rate)
+		n := new(big.Int).Quo(sats.Num(), sats.Denom())
+		if !n.IsInt64() {
+			return 0, fmt.Errorf("payment method %s: %s sats", m.Name(), n)
+		}
+		if n.Int64() > paid {
+			paid = n.Int64()
+		}
+	}
+	return paid, nil
 }

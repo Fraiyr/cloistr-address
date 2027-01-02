@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/nbd-wtf/go-nostr"
 	"github.com/nbd-wtf/go-nostr/nip04"
 	"github.com/nbd-wtf/go-nostr/nip44"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/outbound"
 )
 
 // NWC event kinds (NIP-47)
@@ -31,6 +34,7 @@ var (
 	ErrWalletError  = errors.New("wallet returned error")
 	ErrEncryption   = errors.New("encryption/decryption failed")
 	ErrNotConnected = errors.New("not connected to relay")
+	ErrBadResponse  = errors.New("unreadable response from wallet")
 )
 
 // ConnectionConfig holds parsed NWC connection details
@@ -46,7 +50,8 @@ type Client struct {
 	clientPubkey string
 	clientSecret string
 	relay        *nostr.Relay
-	useNIP44     bool // Whether to use NIP-44 (true) or NIP-04 (false) encryption
+	http         *http.Client // opens the WebSocket
+	useNIP44     bool         // Whether to use NIP-44 (true) or NIP-04 (false) encryption
 }
 
 // MakeInvoiceRequest represents a make_invoice request
@@ -112,6 +117,9 @@ func ParseConnectionURI(uri string) (*ConnectionConfig, error) {
 	if relayURL == "" {
 		return nil, fmt.Errorf("%w: missing relay parameter", ErrInvalidURI)
 	}
+	if !strings.HasPrefix(nostr.NormalizeURL(relayURL), "wss://") {
+		return nil, fmt.Errorf("%w: the relay must start with wss://", ErrInvalidURI)
+	}
 
 	secret := params.Get("secret")
 	if secret == "" {
@@ -128,6 +136,10 @@ func ParseConnectionURI(uri string) (*ConnectionConfig, error) {
 	}, nil
 }
 
+// RelayHTTP opens the connections to wallets' relays, hosts the users name: see
+// package outbound. Only tests replace it.
+var RelayHTTP = outbound.NewWebSocketClient()
+
 // NewClient creates a new NWC client from a connection config
 func NewClient(config ConnectionConfig) (*Client, error) {
 	// Use the secret as the private key for the client
@@ -140,6 +152,7 @@ func NewClient(config ConnectionConfig) (*Client, error) {
 		config:       config,
 		clientPubkey: pubkey,
 		clientSecret: config.Secret,
+		http:         RelayHTTP,
 		useNIP44:     true, // Default to NIP-44, will fallback to NIP-04 if needed
 	}, nil
 }
@@ -155,8 +168,14 @@ func NewClientFromURI(uri string) (*Client, error) {
 
 // Connect establishes a connection to the relay
 func (c *Client) Connect(ctx context.Context) error {
-	relay, err := nostr.RelayConnect(ctx, c.config.RelayURL)
+	relay, err := nostr.RelayConnect(ctx, c.config.RelayURL, nostr.WithHTTPClient(c.http))
 	if err != nil {
+		// Errors of the request itself come from package outbound. Of the rest,
+		// all but the status quote the relay's headers.
+		var request *url.Error
+		if !errors.As(err, &request) && !strings.Contains(err.Error(), "expected handshake response status code") {
+			return errors.New("the relay did not open a WebSocket")
+		}
 		return fmt.Errorf("failed to connect to relay: %w", err)
 	}
 	c.relay = relay
@@ -166,7 +185,7 @@ func (c *Client) Connect(ctx context.Context) error {
 // Close closes the relay connection
 func (c *Client) Close() {
 	if c.relay != nil {
-// Close() has no error to return to its caller, and a failed close on a
+		// Close() has no error to return to its caller, and a failed close on a
 		// relay we are done with changes nothing.
 		_ = c.relay.Close()
 	}
@@ -246,55 +265,120 @@ func (c *Client) sendRequest(ctx context.Context, req NWCRequest) (*NWCResponse,
 	defer sub.Unsub()
 
 	// Handle incoming events
+	read := make(chan struct{})
 	go func() {
-		for ev := range sub.Events {
-			resp, err := c.handleResponse(ev)
-			if err != nil {
-				slog.Debug("failed to handle response", "error", err)
-				continue
-			}
-			respChan <- resp
-			return
-		}
+		defer close(read)
+		c.readResponses(sub.Events, respChan, errChan)
 	}()
 
-	// Publish the request
-	if err := c.relay.Publish(ctx, event); err != nil {
-		return nil, fmt.Errorf("failed to publish request: %w", err)
+	// Publish the request. The wallet's answer is what counts: it may come
+	// before the relay's OK, or without one.
+	published := make(chan error, 1)
+	go func() { published <- c.relay.Publish(ctx, event) }()
+
+	// The reader ends with a response, or when none can come any more: the
+	// connection is lost, or the relay closed the subscription. That decides,
+	// not a missing OK (ErrNoOK), behind which the response can be on its way.
+	// The request is never sent again: the payer's next try makes a new
+	// invoice, and one that nobody was shown just expires.
+	timeout := time.After(30 * time.Second)
+	for waiting := true; waiting; {
+		select {
+		case <-read:
+			waiting = false
+			if err = ctx.Err(); err == nil {
+				err = ErrNoResponse
+			}
+		case err = <-published:
+			if err == nil || errors.Is(err, nostr.ErrNoOK) {
+				continue
+			}
+			waiting = false
+			if reason, refused := strings.CutPrefix(err.Error(), "msg: "); refused { // go-nostr's mark for the relay's own words
+				err = fmt.Errorf("the relay refused the request: %s", knownReason(reason))
+			} else {
+				err = fmt.Errorf("failed to publish request: %w", err)
+			}
+		case <-timeout:
+			waiting, err = false, ErrTimeout
+		case <-ctx.Done():
+			waiting, err = false, ctx.Err()
+		}
 	}
 
-	// Wait for response with timeout
-	timeout := time.After(30 * time.Second)
+	// A response that came at the same moment as the error counts.
+	sub.Unsub() // ends the reader, if it has not ended
+	<-read
 	select {
 	case resp := <-respChan:
 		if resp.Error != nil {
-			return nil, fmt.Errorf("%w: %s - %s", ErrWalletError, resp.Error.Code, resp.Error.Message)
+			return nil, fmt.Errorf("%w: %s", ErrWalletError, knownCode(resp.Error.Code))
 		}
 		return resp, nil
 	case err := <-errChan:
 		return nil, err
-	case <-timeout:
-		return nil, ErrTimeout
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	default:
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = ErrTimeout
+		}
+		return nil, err
+	}
+}
+
+// knownCode is code if NIP-47 defines it. Wallet and relay are strangers, and
+// what they write can name a person: none of it goes into an error, and so
+// into the log, but the words the protocol defines.
+func knownCode(code string) string {
+	switch code {
+	case "RATE_LIMITED", "NOT_IMPLEMENTED", "INSUFFICIENT_BALANCE", "QUOTA_EXCEEDED", "RESTRICTED", "UNAUTHORIZED",
+		"INTERNAL", "UNSUPPORTED_ENCRYPTION", "OTHER", "PAYMENT_FAILED", "NOT_FOUND":
+		return code
+	}
+	return "unknown code"
+}
+
+// knownReason is the prefix of a relay's refusal if NIP-01 or NIP-42 defines it.
+func knownReason(reason string) string {
+	switch prefix, _, _ := strings.Cut(reason, ":"); prefix {
+	case "duplicate", "pow", "blocked", "rate-limited", "invalid", "restricted", "mute", "error", "auth-required":
+		return prefix
+	}
+	return "no known reason"
+}
+
+// readResponses sends the first readable response to respChan. It runs in its
+// own goroutine on content the wallet chose, where a panic would end the whole
+// process, so a panic is reported on errChan instead. Both channels need room
+// for one value.
+func (c *Client) readResponses(events <-chan *nostr.Event, respChan chan<- *NWCResponse, errChan chan<- error) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("panic reading wallet response", "panic", p)
+			errChan <- ErrBadResponse
+		}
+	}()
+	for ev := range events {
+		resp, err := c.handleResponse(ev)
+		if err != nil {
+			slog.Debug("failed to handle response", "error", err)
+			continue
+		}
+		respChan <- resp
+		return
 	}
 }
 
 // handleResponse decrypts and parses a response event
 func (c *Client) handleResponse(event *nostr.Event) (*NWCResponse, error) {
-	// Decrypt the content
-	decrypted, err := c.decrypt(event.Content)
+	// A wallet may answer a NIP-44 request in NIP-04. Read the reply either
+	// way, without changing how the client encrypts: that is shared by every
+	// request on the client, and one reply is not a reason to downgrade them.
+	decrypted, err := c.decrypt(event.Content, c.useNIP44)
+	if err != nil && c.useNIP44 {
+		decrypted, err = c.decrypt(event.Content, false)
+	}
 	if err != nil {
-		// If NIP-44 fails, try NIP-04
-		if c.useNIP44 {
-			c.useNIP44 = false
-			decrypted, err = c.decrypt(event.Content)
-			if err != nil {
-				return nil, fmt.Errorf("%w: %v", ErrEncryption, err)
-			}
-		} else {
-			return nil, fmt.Errorf("%w: %v", ErrEncryption, err)
-		}
+		return nil, fmt.Errorf("%w: %v", ErrEncryption, err)
 	}
 
 	// Parse the response
@@ -326,14 +410,14 @@ func (c *Client) encrypt(content string) (string, error) {
 }
 
 // decrypt decrypts content from the wallet using NIP-44 or NIP-04
-func (c *Client) decrypt(content string) (string, error) {
-	if c.useNIP44 {
+func (c *Client) decrypt(content string, useNIP44 bool) (string, error) {
+	if useNIP44 {
 		// NIP-44 decryption
 		conversationKey, err := nip44.GenerateConversationKey(c.config.WalletPubkey, c.clientSecret)
 		if err != nil {
 			return "", err
 		}
-		return nip44.Decrypt(content, conversationKey)
+		return decryptNIP44(content, conversationKey)
 	}
 
 	// NIP-04 decryption (fallback) - compute shared secret first
@@ -341,7 +425,7 @@ func (c *Client) decrypt(content string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return nip04.Decrypt(content, sharedSecret)
+	return decryptNIP04(content, sharedSecret)
 }
 
 // SetEncryptionMode sets whether to use NIP-44 (true) or NIP-04 (false)

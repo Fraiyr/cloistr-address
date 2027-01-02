@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -84,6 +85,14 @@ type UpdateLightningConfigRequest struct {
 	NWCConnectionURI *string `json:"nwc_connection_uri,omitempty"` // nostr+walletconnect://...
 }
 
+// invalidNameReason says why nameval.IsValidHumanName refused name.
+func invalidNameReason(name string) string {
+	if nameval.IsAutoAssigned(name) {
+		return "Names like word-word-1234 are given out automatically and can't be chosen. Please pick another."
+	}
+	return "Invalid username format. Must be 2-50 characters, lowercase letters, numbers, underscore, or hyphen."
+}
+
 // checkUsernameAvailability checks if a username is available
 // GET /api/v1/addresses/check/:username
 func (h *Handler) checkUsernameAvailability(c *gin.Context) {
@@ -96,7 +105,7 @@ func (h *Handler) checkUsernameAvailability(c *gin.Context) {
 		c.JSON(http.StatusOK, UsernameAvailabilityResponse{
 			Username:  username,
 			Available: false,
-			Reason:    "Invalid username format. Must be 2-50 characters, lowercase letters, numbers, underscore, or hyphen.",
+			Reason:    invalidNameReason(username),
 		})
 		return
 	}
@@ -322,7 +331,11 @@ func (h *Handler) updateLightningConfig(c *gin.Context) {
 		update.NWCSecretEncrypted = encryptedSecret
 	}
 
-	err = h.store.UpsertLightningConfigFull(ctx, address.ID, update)
+	err = h.store.UpsertLightningConfigFull(ctx, address.ID, pubkey, update)
+	if errors.Is(err, storage.ErrNotFound) {
+		c.JSON(http.StatusConflict, gin.H{"error": "This address is no longer yours"})
+		return
+	}
 	if err != nil {
 		slog.Error("failed to update lightning config", "address_id", address.ID, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update configuration"})
@@ -354,6 +367,10 @@ func (h *Handler) updateLightningConfig(c *gin.Context) {
 func isValidLightningAddress(addr string) bool {
 	parts := strings.Split(addr, "@")
 	if len(parts) != 2 {
+		return false
+	}
+	// Characters that would change which address the lookup goes to.
+	if strings.ContainsAny(addr, "/\\?#% \t\r\n") {
 		return false
 	}
 	// Basic validation: both parts non-empty
@@ -407,7 +424,7 @@ func (h *Handler) transferAddress(c *gin.Context) {
 
 	// Check transfer cooldown (7 days)
 	if address.LastTransferAt != nil {
-		cooldownEnd := address.LastTransferAt.AddDate(0, 0, 7)
+		cooldownEnd := address.LastTransferAt.UTC().AddDate(0, 0, 7)
 		if cooldownEnd.After(timeNow()) {
 			c.JSON(http.StatusTooEarly, gin.H{
 				"error":         "Transfer cooldown active",
@@ -419,7 +436,11 @@ func (h *Handler) transferAddress(c *gin.Context) {
 
 	// Perform transfer. TransferAddress now handles is_primary/nip05_active
 	// reassignment and ownership intervals internally.
-	err = h.store.TransferAddress(ctx, address.ID, req.NewPubkey)
+	err = h.store.TransferAddress(ctx, address.ID, pubkey, req.NewPubkey)
+	if errors.Is(err, storage.ErrNotFound) {
+		c.JSON(http.StatusConflict, gin.H{"error": "This address is no longer yours"})
+		return
+	}
 	if err != nil {
 		slog.Error("failed to transfer address", "address_id", address.ID, "new_pubkey", req.NewPubkey, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Transfer failed"})

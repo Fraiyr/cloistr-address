@@ -70,8 +70,8 @@ func TestInternalEnsureAddress_Refusals(t *testing.T) {
 }
 
 // Concurrent first ensures for one new pubkey all see zero addresses and all
-// insert a primary; the one-primary index refuses all but one. Every call must
-// still answer 200 with that one address, and exactly one address must exist.
+// insert a primary; all but one do nothing, without a warning. Every call must
+// answer 200 with that one address, and exactly one address must exist.
 func TestInternalEnsureAddress_Concurrent(t *testing.T) {
 	r, db := ensureTestRouter(t)
 	pk, _ := nostr.GetPublicKey(nostr.GeneratePrivateKey())
@@ -84,6 +84,7 @@ func TestInternalEnsureAddress_Concurrent(t *testing.T) {
 	codes := make([]int, n)
 	names := make([]string, n)
 	created := 0
+	lines := logInto(t)
 	var mu sync.Mutex
 	for i := 0; i < n; i++ {
 		wg.Add(1)
@@ -114,6 +115,9 @@ func TestInternalEnsureAddress_Concurrent(t *testing.T) {
 	}
 	if created != 1 {
 		t.Errorf("%d calls reported created=true; want exactly 1", created)
+	}
+	if strings.Contains(lines.String(), "ensure auto address failed") {
+		t.Errorf("a lost race is reported as a failure: %s", lines)
 	}
 	if got := activeAddressCount(t, db, pk); got != 1 {
 		t.Fatalf("pubkey has %d active addresses after %d concurrent ensures; want 1", got, n)

@@ -40,9 +40,8 @@ func isSyncEnsurePath(path string) bool {
 // auto-assigned one first if the pubkey has no active address. created reports
 // whether this call made it.
 //
-// Two concurrent ensures for one pubkey both see zero addresses; the loser's
-// insert fails on the one-primary-per-pubkey index. That error is not fatal: the
-// winner's address is read back below.
+// Of two concurrent ensures for one pubkey, one creates nothing; the winner's
+// address is read back below, as after an error.
 func (h *Handler) ensurePrimaryAddress(ctx context.Context, pubkey string) (addr *storage.Address, created bool, err error) {
 	addr, err = h.store.GetPrimaryAddressByPubkey(ctx, pubkey)
 	if err != nil || addr != nil {

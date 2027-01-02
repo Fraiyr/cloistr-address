@@ -144,13 +144,24 @@ func Load() (*Config, error) {
 	return cfg, nil
 }
 
-// ConnectionString returns the PostgreSQL connection string
+// ConnectionString is the PostgreSQL connection string.
 func (c *DatabaseConfig) ConnectionString() string {
-	return fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		c.Host, c.Port, c.User, c.Password, c.Database, c.SSLMode,
-	)
+	return c.ConnectionStringWithoutPassword() + " password=" + dsnValue(c.Password)
 }
+
+// ConnectionStringWithoutPassword is for psql, whose command line others on
+// the machine can read.
+func (c *DatabaseConfig) ConnectionStringWithoutPassword() string {
+	return fmt.Sprintf("host=%s port=%d user=%s dbname=%s sslmode=%s",
+		dsnValue(c.Host), c.Port, dsnValue(c.User), dsnValue(c.Database), dsnValue(c.SSLMode))
+}
+
+var dsnEscape = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+// dsnValue quotes v: unquoted, a space ends it and the rest is read as further
+// settings, which the driver also quotes in its error. The same as
+// cloistr-common's pgdsn.Value; take that once it is released.
+func dsnValue(v string) string { return "'" + dsnEscape.Replace(v) + "'" }
 
 func getEnv(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {

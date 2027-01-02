@@ -931,36 +931,9 @@ func (s *Storage) ListAudit(ctx context.Context, f AuditListFilter) ([]AuditRow,
 		f.Limit = 100
 	}
 
-	// Build the subject/name predicate dynamically to avoid always-false branches.
-	// $1...$4 are action, actor, start, end.
-	// The subject/name block is $5, $6, $7.
-	var subjectClause string
-	switch {
-	case f.Subject == "" && f.Name == "":
-		subjectClause = "TRUE" // no filter
-	case f.Subject != "" && f.Name == "":
-		subjectClause = "al.subject_pubkey = $5"
-	case f.Subject == "" && f.Name != "":
-		subjectClause = `EXISTS (
-			SELECT 1 FROM address_ownership ao
-			WHERE ao.username = $6
-			  AND ($7 = '' OR ao.domain = $7)
-			  AND ao.pubkey = al.subject_pubkey
-			  AND ao.valid_from <= al.created_at
-			  AND (ao.valid_to IS NULL OR ao.valid_to > al.created_at)
-		)`
-	default: // both set — union
-		subjectClause = `(al.subject_pubkey = $5 OR EXISTS (
-			SELECT 1 FROM address_ownership ao
-			WHERE ao.username = $6
-			  AND ($7 = '' OR ao.domain = $7)
-			  AND ao.pubkey = al.subject_pubkey
-			  AND ao.valid_from <= al.created_at
-			  AND (ao.valid_to IS NULL OR ao.valid_to > al.created_at)
-		))`
-	}
-
-	q := fmt.Sprintf(`
+	// Every parameter is used whatever is asked: PostgreSQL refuses one whose
+	// type it cannot tell.
+	const q = `
 		SELECT al.id, al.table_name, al.record_id, al.action, al.actor_pubkey,
 		       al.subject_pubkey, al.created_at,
 		       al.old_values, al.new_values, al.metadata,
@@ -970,12 +943,19 @@ func (s *Storage) ListAudit(ctx context.Context, f AuditListFilter) ([]AuditRow,
 		  AND ($2 = '' OR al.actor_pubkey = $2)
 		  AND ($3::TIMESTAMPTZ IS NULL OR al.created_at >= $3)
 		  AND ($4::TIMESTAMPTZ IS NULL OR al.created_at <= $4)
-		  AND (%s)
+		  AND (($5 = '' AND $6 = '')
+		       OR ($5 <> '' AND al.subject_pubkey = $5)
+		       OR ($6 <> '' AND EXISTS (
+			SELECT 1 FROM address_ownership ao
+			WHERE ao.username = $6
+			  AND ($7 = '' OR ao.domain = $7)
+			  AND ao.pubkey = al.subject_pubkey
+			  AND ao.valid_from <= al.created_at
+			  AND (ao.valid_to IS NULL OR ao.valid_to > al.created_at)
+		       )))
 		ORDER BY al.id DESC
-		LIMIT $8 OFFSET $9
-	`, subjectClause)
+		LIMIT $8 OFFSET $9`
 
-	// Always pass all 9 positional params; unused ones are ignored by the DB.
 	var startVal, endVal interface{}
 	if f.Start != nil {
 		startVal = *f.Start
@@ -994,13 +974,13 @@ func (s *Storage) ListAudit(ctx context.Context, f AuditListFilter) ([]AuditRow,
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []AuditRow
+	out := []AuditRow{} // an empty list, not null
 	for rows.Next() {
 		var r AuditRow
 		if err := rows.Scan(
 			&r.ID, &r.TableName, &r.RecordID, &r.Action, &r.ActorPubkey,
 			&r.SubjectPubkey, &r.CreatedAt,
-			&r.OldValues, &r.NewValues, &r.Metadata,
+			(*[]byte)(&r.OldValues), (*[]byte)(&r.NewValues), (*[]byte)(&r.Metadata), // NULL does not scan into a RawMessage
 			&r.Signature, &r.PrevHash, &r.EntryHash,
 		); err != nil {
 			return nil, err

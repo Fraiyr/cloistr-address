@@ -379,15 +379,20 @@ ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS entry_hash TEXT;  -- sha256(prev_
 -- out between two others, is found by walking the chain (cloistr-admin audit verify).
 -- Two limits: rows taken off the END leave no trace, and who can rewrite the whole
 -- table can rewrite the whole chain. So note the last id and hash somewhere else now
--- and then: 'audit verify' prints them.
-ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS hash_version SMALLINT;  -- NULL = 1, the first way
+-- and then: 'audit verify' prints them. Ids have gaps, which mean nothing. A JSON null
+-- and no value at all give the same hash.
+--
+-- Both functions look only in schema public, whatever the writer's search_path: a
+-- temporary table or another schema's audit_log must not be taken for this one.
+-- Needs PostgreSQL 15, and the owner of audit_log_chain() (postgres) to install it.
+ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS hash_version SMALLINT;  -- NULL = 1, the first way
 
 -- What entry_hash must be. Version 1 leaves out id, subject_pubkey, metadata,
 -- ip_address and user_agent; version 2 covers every column of the row but
 -- entry_hash. Columns that are NULL are left out, so that a NULLABLE column added
 -- later does not change the hash of older rows; one added with a default would.
-CREATE OR REPLACE FUNCTION audit_log_hash(e audit_log) RETURNS TEXT
-LANGUAGE plpgsql STABLE SET timezone TO 'UTC' AS $$
+CREATE OR REPLACE FUNCTION public.audit_log_hash(e public.audit_log) RETURNS TEXT
+LANGUAGE plpgsql STABLE SET timezone = 'UTC' SET search_path = public, pg_temp AS $$
 BEGIN
     IF e.hash_version IS NULL THEN
         RETURN encode(sha256(convert_to(
@@ -409,9 +414,10 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION audit_log_chain() RETURNS TRIGGER AS $$
+CREATE OR REPLACE FUNCTION public.audit_log_chain() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 DECLARE
-    tip_id   audit_log.id%TYPE;
+    tip_id   public.audit_log.id%TYPE;
     tip_hash TEXT;
 BEGIN
     -- The newest entry is read after the lock. A transaction that sees the table as
@@ -422,24 +428,29 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtext('audit_log_chain'));
 
     SELECT id, entry_hash INTO tip_id, tip_hash
-    FROM audit_log WHERE entry_hash IS NOT NULL
+    FROM public.audit_log WHERE entry_hash IS NOT NULL
     ORDER BY id DESC LIMIT 1;
 
-    -- The id was taken before the lock: of two writers at once the later id may
-    -- come first, and the chain would fork. A new id keeps it in id order.
-    IF tip_id >= NEW.id THEN
-        NEW.id := nextval(pg_get_serial_sequence(format('%I.%I', TG_TABLE_SCHEMA, TG_TABLE_NAME), 'id'));
+    -- Always a new id, taken under the lock: ids then follow the chain, and no writer
+    -- can choose one that stays the newest for ever.
+    NEW.id := nextval('public.audit_log_id_seq');
+    IF NEW.id <= tip_id THEN
+        RAISE EXCEPTION 'audit_log_id_seq (%) is behind the newest entry (%)', NEW.id, tip_id;
     END IF;
 
     NEW.prev_hash    := tip_hash;  -- NULL for the very first entry
     NEW.hash_version := 2;
-    NEW.entry_hash   := audit_log_hash(NEW);
+    NEW.entry_hash   := public.audit_log_hash(NEW);
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
-DROP TRIGGER IF EXISTS trg_audit_log_chain ON audit_log;
+DROP TRIGGER IF EXISTS trg_audit_log_chain ON public.audit_log;
 CREATE TRIGGER trg_audit_log_chain
-    BEFORE INSERT ON audit_log
-    FOR EACH ROW EXECUTE FUNCTION audit_log_chain();
+    BEFORE INSERT ON public.audit_log
+    FOR EACH ROW EXECUTE FUNCTION public.audit_log_chain();
+
+-- No entry has two successors, whatever the code does: a fork is an error.
+CREATE UNIQUE INDEX IF NOT EXISTS audit_log_one_successor
+    ON public.audit_log (prev_hash) NULLS NOT DISTINCT WHERE entry_hash IS NOT NULL;
 -- END audit chain

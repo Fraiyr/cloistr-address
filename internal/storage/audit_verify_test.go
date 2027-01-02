@@ -33,24 +33,22 @@ BEGIN
 END; $$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_audit_log_chain BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_log_chain();`
 
-// ownChain is a store on a schema of its own: these tests change and delete
+// ownChain is a store on a database of its own: these tests change and remove
 // entries, which must not touch the chain the other tests write to.
 func ownChain(t *testing.T) (*Storage, func(q string, args ...any)) {
 	t.Helper()
-	public, done := testStore(t)
+	shared, done := testStore(t)
 	t.Cleanup(done)
-	schema := "chain_" + randPubkey(t)[:12]
-	if _, err := public.db.Exec(`CREATE SCHEMA ` + schema); err != nil {
+	name := "chain_" + randPubkey(t)[:12]
+	if _, err := shared.db.Exec(`CREATE DATABASE ` + name); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = public.db.Exec(`DROP SCHEMA ` + schema + ` CASCADE`) })
+	t.Cleanup(func() { _, _ = shared.db.Exec(`DROP DATABASE ` + name) })
 	u, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := u.Query()
-	q.Set("search_path", schema)
-	u.RawQuery = q.Encode()
+	u.Path = "/" + name
 	db, err := sql.Open("postgres", u.String())
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +60,7 @@ func ownChain(t *testing.T) (*Storage, func(q string, args ...any)) {
 			t.Fatal(err)
 		}
 	}
+	exec(`CREATE EXTENSION pgcrypto`)
 	exec(chainOne)
 	return NewWithDB(db), exec
 }
@@ -117,7 +116,7 @@ func mixedChain(t *testing.T) (*Storage, func(q string, args ...any)) {
 func TestVerifyAudit_OldAndNewEntriesVerify(t *testing.T) {
 	s, exec := mixedChain(t)
 	r, problems := verify(t, s)
-	if !r.OK || problems != "" || r.Entries != 5 || r.Version1 != 2 || r.Forks != 0 || r.LastID != 5 || len(r.LastHash) != 64 {
+	if !r.OK || problems != "" || r.Entries != 5 || r.Version1 != 2 || r.Forks != 0 || r.LastID != 8 || len(r.LastHash) != 64 {
 		t.Errorf("%+v", r)
 	}
 	// Neither another time zone nor a new column makes honest entries look changed.
@@ -154,7 +153,7 @@ func TestVerifyAudit_FindsAChangeInEveryColumn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(fmt.Sprintf(`UPDATE audit_log SET %s = %s WHERE id = 4`, name, value)); err != nil {
+		if _, err := tx.Exec(fmt.Sprintf(`UPDATE audit_log SET %s = %s WHERE id = 6`, name, value)); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		var bad int
@@ -170,21 +169,60 @@ func TestVerifyAudit_FindsAChangeInEveryColumn(t *testing.T) {
 
 func TestVerifyAudit_Finds(t *testing.T) {
 	for what, c := range map[string]struct{ do, want string }{
-		"another reason in a new entry":  {`UPDATE audit_log SET metadata = '{"reason":"other"}' WHERE id = 4`, "4 was changed after it was written"},
+		"another reason in a new entry":  {`UPDATE audit_log SET metadata = '{"reason":"other"}' WHERE id = 6`, "6 was changed after it was written"},
 		"another action in an old entry": {`UPDATE audit_log SET action = 'other' WHERE id = 1`, "1 was changed after it was written"},
-		"an entry taken out":             {`DELETE FROM audit_log WHERE id = 3`, "4 does not follow the one before it: entries were taken out or put in"},
+		"an entry taken out":             {`DELETE FROM audit_log WHERE id = 4`, "6 does not follow the one before it: entries were taken out or put in"},
 		"the first taken out":            {`DELETE FROM audit_log WHERE id = 1`, "2 does not follow the one before it: entries were taken out or put in"},
-		"a hash removed":                 {`UPDATE audit_log SET entry_hash = NULL WHERE id = 5`, "5 has no hash, though earlier ones do"},
-		"a new one made an old one": {`UPDATE audit_log SET hash_version = NULL WHERE id = 5;
-			UPDATE audit_log a SET entry_hash = audit_log_hash(a) WHERE id = 5`, "5 claims the old hash version after entries with the new one"},
-		"a changed one hashed again": {`UPDATE audit_log SET action = 'other' WHERE id = 3;
-			UPDATE audit_log a SET entry_hash = audit_log_hash(a) WHERE id = 3`, "4 does not follow the one before it: entries were taken out or put in"},
+		"a hash removed":                 {`UPDATE audit_log SET entry_hash = NULL WHERE id = 8`, "8 has no hash, though earlier ones do"},
+		"a new one made an old one": {`UPDATE audit_log SET hash_version = NULL WHERE id = 8;
+			UPDATE audit_log a SET entry_hash = audit_log_hash(a) WHERE id = 8`, "8 claims the old hash version after entries with the new one"},
+		"a changed one hashed again": {`UPDATE audit_log SET action = 'other' WHERE id = 4;
+			UPDATE audit_log a SET entry_hash = audit_log_hash(a) WHERE id = 4`, "6 does not follow the one before it: entries were taken out or put in"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			s, exec := mixedChain(t)
 			exec(c.do)
 			if r, got := verify(t, s); r.OK || got != c.want {
 				t.Errorf("ok %v, %q; want %q", r.OK, got, c.want)
+			}
+		})
+	}
+}
+
+// However somebody writes, the chain stays one line, or the write is refused.
+func TestVerifyAudit_NoWriterCanBreakIt(t *testing.T) {
+	const entry = `INSERT INTO public.audit_log (table_name, action) VALUES ('t', 'x');`
+	for what, c := range map[string]struct {
+		do      string
+		refused bool
+	}{
+		"a chosen high id": {`INSERT INTO audit_log (id, table_name, action) VALUES (2000000000, 't', 'x');`, false},
+		"a chosen low id":  {`INSERT INTO audit_log (id, table_name, action) VALUES (-5, 't', 'x');`, false},
+		"chosen hashes":    {`INSERT INTO audit_log (table_name, action, prev_hash, entry_hash, hash_version) VALUES ('t', 'x', 'p', 'e', NULL);`, false},
+		"three in one":     {`INSERT INTO audit_log (table_name, action) VALUES ('t', 'x'), ('t', 'y'), ('t', 'z');`, false},
+		"a temporary table of that name": {`BEGIN; CREATE TEMPORARY TABLE audit_log (LIKE public.audit_log) ON COMMIT DROP;
+			` + entry + ` COMMIT;`, false},
+		"another schema first": {`CREATE SCHEMA email; CREATE TABLE email.audit_log (id UUID, action TEXT); BEGIN;
+			SET LOCAL search_path = email, public; ` + entry + ` COMMIT;`, false},
+		"a second successor": {`BEGIN; ALTER TABLE audit_log DISABLE TRIGGER ALL;
+			INSERT INTO audit_log (table_name, action, prev_hash, entry_hash) SELECT 't', 'x', prev_hash, 'e' FROM audit_log WHERE action = 'five'; COMMIT;`, true},
+		"a counter set back": {`SELECT setval('audit_log_id_seq', 1); ` + entry, true},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s, _ := mixedChain(t)
+			before, _ := verify(t, s)
+			s.db.SetMaxOpenConns(1)
+			if _, err := s.db.Exec(c.do); (err != nil) != c.refused {
+				t.Fatalf("err = %v, want refused %v", err, c.refused)
+			}
+			if c.refused {
+				_, _ = s.db.Exec(`ROLLBACK`)
+			} else {
+				record(t, s, "after", "after that")
+			}
+			after, problems := verify(t, s)
+			if !after.OK || after.Forks != 0 || after.Before != 0 || (after.Entries > before.Entries) == c.refused {
+				t.Errorf("%d entries, %d forks: %s", after.Entries, after.Forks, problems)
 			}
 		})
 	}

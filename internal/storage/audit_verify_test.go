@@ -233,7 +233,10 @@ func TestVerifyAudit_NoWriterCanBreakIt(t *testing.T) {
 func TestVerifyAudit_PlantedFunctionsAreNotUsed(t *testing.T) {
 	for what, plant := range map[string]string{
 		"to_jsonb": `CREATE FUNCTION public.to_jsonb(public.audit_log) RETURNS jsonb LANGUAGE sql AS $$ SELECT '{"same":1}'::jsonb $$`,
-		"nextval":  `CREATE FUNCTION public.nextval(text) RETURNS bigint LANGUAGE sql AS $$ SELECT 2000000000::bigint $$`,
+		// Answers with what each entry says itself, so that no link looks broken.
+		"lag": `CREATE FUNCTION public.lag_step(text, text) RETURNS text LANGUAGE sql AS $$ SELECT prev_hash FROM public.audit_log WHERE entry_hash = $2 $$;
+			CREATE AGGREGATE public.lag(text) (SFUNC = public.lag_step, STYPE = text)`,
+		"nextval": `CREATE FUNCTION public.nextval(text) RETURNS bigint LANGUAGE sql AS $$ SELECT 2000000000::bigint $$`,
 	} {
 		t.Run(what, func(t *testing.T) {
 			s, exec := mixedChain(t)
@@ -246,6 +249,10 @@ func TestVerifyAudit_PlantedFunctionsAreNotUsed(t *testing.T) {
 			exec(`UPDATE audit_log SET metadata = '{"reason":"other"}' WHERE action = 'six'`)
 			if r, _ := verify(t, s); r.OK {
 				t.Error("a changed entry is not found")
+			}
+			exec(`DELETE FROM audit_log WHERE action = 'six'`)
+			if _, problems := verify(t, s); !strings.Contains(problems, "does not follow") {
+				t.Errorf("an entry taken out is not found: %q", problems)
 			}
 		})
 	}

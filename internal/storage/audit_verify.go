@@ -33,7 +33,17 @@ type AuditProblem struct {
 
 // VerifyAudit walks the whole chain.
 func (s *Storage) VerifyAudit(ctx context.Context) (*AuditReport, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("verify audit: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Services may create functions and operators in public. Only PostgreSQL's own
+	// are used here: a planted lag() could hide entries that were taken out.
+	if _, err := tx.ExecContext(ctx, `SET LOCAL search_path = pg_catalog, pg_temp`); err != nil {
+		return nil, fmt.Errorf("verify audit: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, `
 		SELECT a.id, a.hash_version IS NULL, a.entry_hash, public.audit_log_hash(a) IS NOT DISTINCT FROM a.entry_hash,
 		       a.prev_hash IS NOT DISTINCT FROM lag(a.entry_hash) OVER (ORDER BY a.id),
 		       EXISTS (SELECT 1 FROM public.audit_log p WHERE p.entry_hash = a.prev_hash)

@@ -357,6 +357,20 @@ func TestBunker_URLOnTheCommandLineIsRefused(t *testing.T) {
 		"equals":      {"--bunker=" + b.url(), "me"},
 		"single dash": {"-bunker=" + b.url(), "me"},
 		"as the file": {"--bunker-file", b.url(), "me"},
+		"in capitals": {"--bunker-file", strings.Replace(b.url(), "bunker", "BUNKER", 1), "me"},
+		"in quotes":   {"--bunker-file", `"` + b.url() + `"`, "me"},
+		"mistyped":    {"--bunkr=" + b.url(), "me"},
+		"capital":     {"--Bunker=" + b.url(), "me"},
+		"other flag":  {"--bunker-url=" + b.url(), "me"},
+		"no hyphen":   {"--bunkerfile=" + b.url(), "me"},
+		"no dashes":   {"bunker=" + b.url(), "me"},
+		"bare":        {b.url()},
+		"quota":       {"quota", "--bunker=" + b.url()},
+		"address":     {"address", "--bunker=" + b.url()},
+		"tenant":      {"tenant", b.url()},
+		"bad syntax":  {"quota", "set", "-=" + b.url()},
+		"after me":    {"me", "--bunker", b.url()},
+		"secret only": {"me", "secret=" + b.secret},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, seen := nip98Server(t)
@@ -377,6 +391,23 @@ func TestBunker_URLOnTheCommandLineIsRefused(t *testing.T) {
 				t.Error("a request was sent")
 			}
 		})
+	}
+}
+
+// What is not understood is not repeated, and a signer named after the command
+// is not ignored.
+func TestUnknownArgumentsAreNotRepeated(t *testing.T) {
+	const typed = "hunter2"
+	for _, args := range [][]string{{typed}, {"--bunkr=" + typed}, {"me", "--bunker", typed}, {"me", "--bunker-file", typed},
+		{"address", typed}, {"reserve", typed}, {"quota", typed}, {"credits", typed}, {"tier", typed}, {"tenant", typed}, {"audit", typed}} {
+		srv, seen := nip98Server(t)
+		out, stderr, err := runCLI(t, map[string]string{"CLOISTR_ADMIN_API": srv.URL}, args...)
+		if err == nil || strings.Contains(out+stderr+err.Error(), typed) {
+			t.Errorf("%q: err = %v, stderr = %q; want an error without the argument", args, err, stderr)
+		}
+		if len(seen()) != 0 {
+			t.Errorf("%q: a request was sent", args)
+		}
 	}
 }
 

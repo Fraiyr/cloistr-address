@@ -100,6 +100,14 @@ func run(args []string, env func(string) string, stdout, stderr io.Writer) error
 		}
 	}()
 
+	// Before any parsing, and wherever it stands: a mistyped flag, or the flag
+	// package's own errors, would repeat the argument.
+	for _, a := range args {
+		if l := strings.ToLower(a); strings.Contains(l, "bunker:") || strings.Contains(l, "secret=") {
+			return refuseURL(stderr)
+		}
+	}
+
 	// Global flags come before the command group.
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		name, value, hasValue := strings.Cut(strings.TrimLeft(args[0], "-"), "=")
@@ -110,10 +118,8 @@ func run(args []string, env func(string) string, stdout, stderr io.Writer) error
 		if !hasValue && len(args) > 0 {
 			value, args = args[0], args[1:]
 		}
-		// Never print value here: it may be the URL, secret included.
-		if name == "bunker" || strings.HasPrefix(strings.TrimSpace(value), "bunker:") {
-			_, _ = fmt.Fprintln(stderr, "refused: a bunker URL on the command line exposes its secret in the process list and shell history. Put it in a mode-0600 file and pass --bunker-file <path>, or set CLOISTR_ADMIN_BUNKER. If the URL you just passed is real, replace it.")
-			return errUsage
+		if name == "bunker" {
+			return refuseURL(stderr)
 		}
 		if value == "" {
 			_, _ = fmt.Fprintln(stderr, "--bunker-file needs a path to a file holding the bunker:// URL")
@@ -126,8 +132,12 @@ func run(args []string, env func(string) string, stdout, stderr io.Writer) error
 		return errUsage
 	}
 
-	switch group := args[0]; group {
+	switch args[0] {
 	case "me":
+		if len(args) > 1 { // a flag ignored here could mean another signer than the one asked for
+			_, _ = fmt.Fprintln(stderr, "me takes no arguments; --bunker-file goes before it")
+			return errUsage
+		}
 		return c.do(http.MethodGet, "/admin/v1/me", nil)
 	case "address":
 		return c.cmdAddress(args[1:])
@@ -147,10 +157,16 @@ func run(args []string, env func(string) string, stdout, stderr io.Writer) error
 		usage(stderr)
 		return nil
 	default:
-		_, _ = fmt.Fprintf(stderr, "unknown command %q\n", group)
+		_, _ = fmt.Fprintln(stderr, "unknown command")
 		usage(stderr)
 		return errUsage
 	}
+}
+
+// refuseURL never repeats the argument: it may hold the secret.
+func refuseURL(stderr io.Writer) error {
+	_, _ = fmt.Fprintln(stderr, "refused: a bunker URL on the command line exposes its secret in the process list and shell history. Put it in a mode-0600 file and pass --bunker-file <path>, or set CLOISTR_ADMIN_BUNKER. If the URL you just passed is real, replace it.")
+	return errUsage
 }
 
 func usage(w io.Writer) {
@@ -219,7 +235,7 @@ func (c *cli) cmdAddress(a []string) error {
 	case "list":
 		return c.do(http.MethodGet, "/admin/v1/addresses?pubkey="+url.QueryEscape(*user), nil)
 	default:
-		return fmt.Errorf("unknown address subcommand %q", a[0])
+		return errors.New("unknown address subcommand")
 	}
 }
 
@@ -248,7 +264,7 @@ func (c *cli) cmdReserve(a []string) error {
 	case "list":
 		return c.do(http.MethodGet, "/admin/v1/reserved", nil)
 	default:
-		return fmt.Errorf("unknown reserve subcommand %q", a[0])
+		return errors.New("unknown reserve subcommand")
 	}
 }
 
@@ -270,7 +286,7 @@ func (c *cli) cmdQuota(a []string) error {
 	case "get":
 		return c.do(http.MethodGet, "/admin/v1/quotas?pubkey="+url.QueryEscape(*user), nil)
 	default:
-		return fmt.Errorf("unknown quota subcommand %q", a[0])
+		return errors.New("unknown quota subcommand")
 	}
 }
 
@@ -295,7 +311,7 @@ func (c *cli) cmdCredits(a []string) error {
 	case "get":
 		return c.do(http.MethodGet, "/admin/v1/credits?pubkey="+url.QueryEscape(*user), nil)
 	default:
-		return fmt.Errorf("unknown credits subcommand %q", a[0])
+		return errors.New("unknown credits subcommand")
 	}
 }
 
@@ -315,7 +331,7 @@ func (c *cli) cmdTier(a []string) error {
 	case "update":
 		return c.do(http.MethodPut, "/admin/v1/tiers", map[string]any{"tier_name": *name, "price_sats": *price, "enabled": !*disabled})
 	default:
-		return fmt.Errorf("unknown tier subcommand %q", a[0])
+		return errors.New("unknown tier subcommand")
 	}
 }
 
@@ -626,6 +642,6 @@ func (c *cli) cmdTenant(a []string) error {
 			"limit":      *limit,
 		})
 	default:
-		return fmt.Errorf("unknown tenant subcommand %q", a[0])
+		return errors.New("unknown tenant subcommand")
 	}
 }

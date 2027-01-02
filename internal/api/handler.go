@@ -277,6 +277,20 @@ func (h *Handler) nip98AuthMiddleware(validator *auth.NIP98Validator) gin.Handle
 			slog.Warn("auto-provision users row failed", "pubkey", pubkey, "error", err)
 		}
 
+		// An account that is switched off is refused everywhere, as by the other
+		// services (has_service_access). "Cannot tell" is not "yes".
+		enabled, err := h.store.UserEnabled(c.Request.Context(), pubkey)
+		if err != nil {
+			slog.Error("cannot tell whether the account is enabled", "error", err)
+			c.Header("Retry-After", "30")
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "Your account cannot be checked right now. Try again shortly."})
+			return
+		}
+		if !enabled {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "This account is suspended."})
+			return
+		}
+
 		// A user who is CLAIMING a name is not a nameless identity, so do not hand
 		// them a throwaway one on the way past.
 		//

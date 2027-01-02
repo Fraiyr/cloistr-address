@@ -109,6 +109,10 @@ func (h *Handler) getPurchaseQuote(c *gin.Context) {
 		// indistinguishable from a genuinely free name and sends the user to a
 		// "Claim Free" button that cannot work.
 		priced, err := h.priceNameFor(ctx, username, pubkey)
+		if errors.Is(err, storage.ErrNotForSale) {
+			c.JSON(http.StatusOK, PurchaseQuoteResponse{Username: username, Available: false})
+			return
+		}
 		if err != nil {
 			slog.Error("failed to price name", "username", username, "error", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
@@ -179,6 +183,10 @@ func (h *Handler) createPurchaseInvoice(c *gin.Context) {
 	// here would hand out unlimited free names no matter what the quote said.
 	priced, err := h.priceNameFor(ctx, username, pubkey)
 	steps.mark("price")
+	if errors.Is(err, storage.ErrNotForSale) {
+		c.JSON(http.StatusConflict, gin.H{"error": notForSale})
+		return
+	}
 	if err != nil {
 		slog.Error("failed to price name", "username", username, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})

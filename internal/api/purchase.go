@@ -554,6 +554,12 @@ func (h *Handler) answerAwaitingInvoice(c *gin.Context, order *storage.AwaitingO
 	}
 	switch invoice.Status {
 	case btcpay.StatusNew:
+		amountSats, err := invoice.Sats()
+		if err != nil {
+			slog.Error("the awaiting invoice is not in sats", "invoice_id", order.InvoiceID, "order_id", order.OrderID, "error", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
+			return true
+		}
 		methods, err := h.btcpay.GetInvoicePaymentMethods(lookup, order.InvoiceID)
 		if err != nil {
 			slog.Error("failed to get the awaiting invoice's payment methods", "invoice_id", order.InvoiceID, "order_id", order.OrderID, "error", err)
@@ -575,7 +581,7 @@ func (h *Handler) answerAwaitingInvoice(c *gin.Context, order *storage.AwaitingO
 		c.JSON(http.StatusCreated, PurchaseInvoiceResponse{
 			InvoiceID:      order.InvoiceID,
 			Username:       username,
-			AmountSats:     int64(invoice.Amount),
+			AmountSats:     amountSats,
 			CreditsApplied: order.CreditSats,
 			PaymentRequest: pr,
 			ExpiresAt:      time.Unix(invoice.ExpirationTime, 0).Format(time.RFC3339),

@@ -50,6 +50,10 @@ func TestLightningPaymentRequest(t *testing.T) {
 // it printed a blank name there.
 func TestPaidSats_NamesTheMethodOnBTCPay2x(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/payment-methods") {
+			_, _ = w.Write([]byte(`{"id":"inv1","amount":"1000","currency":"SATS"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`[{"paymentMethodId":"BTC-LN","totalPaid":"not-a-number","rate":"100000000"}]`))
 	}))
 	defer srv.Close()

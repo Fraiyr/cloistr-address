@@ -43,7 +43,7 @@ func fakeBTCPay(t *testing.T, inv btcpay.Invoice) *btcpay.Client {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": inv.ID, "status": inv.Status, "amount": "1000", "metadata": inv.Metadata,
+			"id": inv.ID, "status": inv.Status, "amount": "1000", "currency": "SATS", "metadata": inv.Metadata,
 		})
 	}))
 	t.Cleanup(srv.Close)

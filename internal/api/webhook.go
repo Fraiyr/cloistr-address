@@ -134,7 +134,14 @@ func (h *Handler) handleBTCPayWebhook(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": "Invoice lookup failed"})
 		return
 	}
-	amountSats := int64(invoice.Amount)
+	amountSats, err := invoice.Sats()
+	if err != nil {
+		// Nothing is given or credited at a guessed amount. 500, so that BTCPay
+		// redelivers once this is dealt with.
+		slog.Error("invoice amount is not in sats", "invoice_id", event.InvoiceID, "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": "Invoice amount not understood"})
+		return
+	}
 
 	if event.Type == btcpay.EventInvoicePaymentSettled &&
 		(invoice.Status != btcpay.StatusExpired || invoice.AdditionalStatus != btcpay.AdditionalStatusPaidLate) {

@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -66,22 +68,58 @@ func newEngine() *gin.Engine {
 	return r
 }
 
-// clientAddrAttrs are the log attributes naming who sent a request.
+// callerAttrs say who was refused, for lines about refusals and limits only:
+// the network of the caller, never the whole address (see logsafe).
 //
 // X-Real-IP is only trustworthy on traffic that came through the public edge,
 // which overwrites it. /internal/ has no public route: it is called pod to pod,
-// so nothing overwrites X-Real-IP there and any in-cluster caller can set it.
-// For those requests the TCP peer is the address, and X-Real-IP is logged only
-// as a labelled claim.
-func clientAddrAttrs(c *gin.Context) []any {
+// so any in-cluster caller can set it there. For those requests only the TCP
+// peer is logged.
+func callerAttrs(c *gin.Context) []any {
+	peer := []any{"peer_net", c.RemoteIP()}
 	if strings.HasPrefix(c.Request.URL.Path, "/internal/") {
-		attrs := []any{"peer_addr", c.RemoteIP()}
-		if claimed := c.GetHeader("X-Real-IP"); claimed != "" {
-			attrs = append(attrs, "claimed_x_real_ip", claimed)
-		}
-		return attrs
+		return peer
 	}
-	return []any{"client_ip", c.ClientIP(), "peer_addr", c.RemoteIP()}
+	return append([]any{"client_net", c.ClientIP()}, peer...)
+}
+
+// route is the pattern a request matched ("/.well-known/lnurlp/:username"),
+// never the real path, which names people.
+func route(c *gin.Context) string {
+	if p := c.FullPath(); p != "" {
+		return p
+	}
+	return "unmatched"
+}
+
+// refused reports whether a status is a refusal or a limit.
+func refused(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests
+}
+
+// recovery answers 500 when a handler panics and logs where. Gin's own prints
+// the whole request, cookies included, when the connection was lost.
+func recovery() gin.HandlerFunc {
+	return gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, p any) {
+		slog.Error("handler panicked", "route", route(c), "panic", fmt.Sprint(p), "stack", panicPlace())
+		c.AbortWithStatus(http.StatusInternalServerError)
+	})
+}
+
+// panicPlace names the functions on the stack, without their arguments.
+func panicPlace() string {
+	pcs := make([]uintptr, 24)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(4, pcs)])
+	var at []string
+	for {
+		f, more := frames.Next()
+		if strings.Contains(f.Function, "cloistr-me/") {
+			at = append(at, fmt.Sprintf("%s:%d", f.Function[strings.LastIndex(f.Function, "/")+1:], f.Line))
+		}
+		if !more || len(at) == 6 {
+			return strings.Join(at, " < ")
+		}
+	}
 }
 
 // Router creates and configures the Gin router
@@ -90,7 +128,7 @@ func (h *Handler) Router() *gin.Engine {
 	r := newEngine()
 
 	// Middleware
-	r.Use(gin.Recovery())
+	r.Use(recovery())
 	r.Use(h.loggingMiddleware())
 	r.Use(h.metricsMiddleware())
 	r.Use(h.corsMiddleware())
@@ -223,7 +261,7 @@ func (h *Handler) nip98AuthMiddleware(validator *auth.NIP98Validator) gin.Handle
 		// Each signed header is accepted once (migration 017).
 		pubkey, err := validator.ValidateRequestOnce(c.Request, h.store)
 		if err != nil {
-			slog.Debug("NIP-98 auth failed", "error", err, "path", c.Request.URL.Path)
+			slog.Debug("NIP-98 auth failed", "error", err, "route", route(c))
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error":   "Authentication required",
 				"details": err.Error(),
@@ -300,23 +338,25 @@ func (h *Handler) optionalNIP98Middleware(validator *auth.NIP98Validator) gin.Ha
 	}
 }
 
-// loggingMiddleware logs HTTP requests
+// loggingMiddleware logs HTTP requests: the route and how it went, and the
+// caller's network only when they were refused.
 func (h *Handler) loggingMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
-		path := c.Request.URL.Path
 
 		c.Next()
 
-		latency := time.Since(start)
 		status := c.Writer.Status()
-
-		slog.Info("http request", append([]any{
+		attrs := []any{
 			"method", c.Request.Method,
-			"path", path,
+			"route", route(c),
 			"status", status,
-			"latency_ms", latency.Milliseconds(),
-		}, clientAddrAttrs(c)...)...)
+			"latency_ms", time.Since(start).Milliseconds(),
+		}
+		if refused(status) {
+			attrs = append(attrs, callerAttrs(c)...)
+		}
+		slog.Info("http request", attrs...)
 	}
 }
 
@@ -324,10 +364,7 @@ func (h *Handler) loggingMiddleware() gin.HandlerFunc {
 func (h *Handler) metricsMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
-		path := c.FullPath()
-		if path == "" {
-			path = c.Request.URL.Path
-		}
+		path := route(c)
 
 		c.Next()
 

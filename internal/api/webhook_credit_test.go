@@ -33,7 +33,7 @@ func webhookBTCPay(t *testing.T, lookupFails bool) *btcpay.Client {
 			http.Error(w, "boom", http.StatusInternalServerError)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": "INV1", "status": "Settled", "amount": "1000"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "INV1", "status": "Settled", "amount": "1000", "currency": "SATS"})
 	}))
 	t.Cleanup(srv.Close)
 	return btcpay.NewClient(config.BTCPayConfig{URL: srv.URL, APIKey: "k", StoreID: "store1", WebhookSecret: webhookSecret})
@@ -124,5 +124,24 @@ func TestWebhookRaceLoss_RedeliveryDoesNotDoubleCredit(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("credit was not exactly once: %v", err)
+	}
+}
+
+// A settled invoice priced in dollars: its number is not sats, so nothing may
+// be registered or credited from it, and BTCPay must deliver it again.
+func TestWebhookInvoiceNotInSats_GivesAndCreditsNothing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "INV1", "status": "Settled", "amount": "10.00", "currency": "USD"})
+	}))
+	defer srv.Close()
+	h, mock := webhookHandler(t, false)
+	h.btcpay = btcpay.NewClient(config.BTCPayConfig{URL: srv.URL, APIKey: "k", StoreID: "store1", WebhookSecret: webhookSecret})
+
+	code, resp := deliverSettled(t, h)
+	if code != http.StatusInternalServerError || resp["message"] != "Invoice amount not understood" {
+		t.Fatalf("got %d %v; want a 500 that says the amount was not understood", code, resp)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

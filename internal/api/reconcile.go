@@ -56,7 +56,12 @@ func (h *Handler) ReconcileOrders(ctx context.Context, minAge, maxAge time.Durat
 			(inv.Status == btcpay.StatusExpired && inv.AdditionalStatus == btcpay.AdditionalStatusPaidLate)
 		switch {
 		case paidInFull:
-			res, err := h.store.SettleAddressOrder(ctx, o.OrderID, o.InvoiceID, h.cfg.Domain, int64(inv.Amount))
+			paidSats, err := inv.Sats()
+			if err != nil {
+				fail(o, "read amount", err)
+				continue
+			}
+			res, err := h.store.SettleAddressOrder(ctx, o.OrderID, o.InvoiceID, h.cfg.Domain, paidSats)
 			if err != nil {
 				fail(o, "settle", err)
 				continue

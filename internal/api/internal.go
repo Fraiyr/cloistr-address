@@ -52,7 +52,7 @@ func (h *Handler) internalAuthMiddleware() gin.HandlerFunc {
 		expectedAuth := "Bearer " + h.cfg.InternalAPI.Secret
 
 		if subtle.ConstantTimeCompare([]byte(authHeader), []byte(expectedAuth)) != 1 {
-			slog.Warn("invalid internal API authentication attempt", clientAddrAttrs(c)...)
+			slog.Warn("invalid internal API authentication attempt", callerAttrs(c)...)
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error": "Invalid authorization",
 			})
@@ -255,6 +255,11 @@ func (h *Handler) verifyAddress(c *gin.Context) {
 			"username", username,
 			"error", err,
 		)
+		c.JSON(http.StatusOK, VerifyAddressResponse{Valid: false})
+		return
+	}
+
+	if address == nil { // nobody has the name
 		c.JSON(http.StatusOK, VerifyAddressResponse{Valid: false})
 		return
 	}

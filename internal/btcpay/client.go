@@ -66,6 +66,21 @@ type Invoice struct {
 	Metadata             map[string]interface{} `json:"metadata"`
 }
 
+// ErrNotInSats is an invoice priced in something other than sats, where sats
+// were asked for.
+var ErrNotInSats = errors.New("btcpay: invoice is not priced in sats")
+
+// Sats is the invoice's price in sats. It refuses any other currency: the
+// number of a 10 dollar invoice, taken for sats, would credit its buyer 10 sats.
+func (i *Invoice) Sats() (int64, error) {
+	if i.Currency != currencySats {
+		return 0, fmt.Errorf("invoice %s, currency %q: %w", i.ID, i.Currency, ErrNotInSats)
+	}
+	return int64(i.Amount), nil
+}
+
+const currencySats = "SATS"
+
 // InvoicePaymentMethod represents payment details for an invoice.
 //
 // BTCPay 2.x renamed the identifying field: it answers "paymentMethodId" with
@@ -322,7 +337,7 @@ const InvoiceExpirationMinutes = 60
 func (c *Client) CreateInvoice(ctx context.Context, amountSats int64, metadata map[string]interface{}) (*Invoice, error) {
 	req := InvoiceRequest{
 		Amount:   amountSats,
-		Currency: "SATS",
+		Currency: currencySats,
 		Metadata: metadata,
 		Checkout: &InvoiceCheckout{
 			SpeedPolicy:       "HighSpeed",                      // Immediate confirmation for Lightning
@@ -464,8 +479,16 @@ const AdditionalStatusPaidPartial = "PaidPartial"
 // PaidSats is what has been paid towards an invoice priced in SATS, by all
 // payment methods together. BTCPay gives each method's totalPaid (the
 // invoice's total, in that method's currency) and its rate to the invoice's
-// currency; the largest product is taken, rounded down.
+// currency; the largest product is taken, rounded down. It looks the invoice
+// up first, since the rates alone do not say that currency is sats.
 func (c *Client) PaidSats(ctx context.Context, invoiceID string) (int64, error) {
+	invoice, err := c.GetInvoice(ctx, invoiceID)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := invoice.Sats(); err != nil {
+		return 0, err
+	}
 	methods, err := c.GetInvoicePaymentMethods(ctx, invoiceID)
 	if err != nil {
 		return 0, err

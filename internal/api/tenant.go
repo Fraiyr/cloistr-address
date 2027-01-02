@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/auth"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/storage"
 )
 
 // --- Tenant management (NIP-98 authenticated, owner-gated) ---
@@ -156,10 +157,19 @@ func (h *Handler) adminCreateTenant(c *gin.Context) {
 		return
 	}
 
-	tenant, err := h.store.CreateTenant(c.Request.Context(), req.ID, req.OwnerPubkey)
+	actor, sig := adminActor(c)
+	tenant, err := h.store.CreateTenant(c.Request.Context(), req.ID, req.OwnerPubkey, storage.AuditEntry{
+		TableName:     "tenants",
+		RecordID:      req.ID,
+		Action:        "tenant.create",
+		ActorPubkey:   actor,
+		SubjectPubkey: req.OwnerPubkey,
+		NewValues:     map[string]any{"owner_pubkey": req.OwnerPubkey},
+		Metadata:      map[string]any{"source": "admin"},
+		Signature:     sig,
+	})
 	if err != nil {
-		slog.Error("create tenant failed", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create tenant"})
+		abortStore(c, err, "Failed to create tenant")
 		return
 	}
 
@@ -199,9 +209,18 @@ func (h *Handler) adminSetTenantQuota(c *gin.Context) {
 		return
 	}
 
-	if err := h.store.SetTenantQuota(c.Request.Context(), req.TenantID, req.QuotaType, req.Limit); err != nil {
-		slog.Error("set tenant quota failed", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to set tenant quota"})
+	actor, sig := adminActor(c)
+	if err := h.store.SetTenantQuota(c.Request.Context(), req.TenantID, req.QuotaType, req.Limit, storage.AuditEntry{
+		TableName:     "tenant_quotas",
+		RecordID:      req.TenantID + ":" + req.QuotaType,
+		Action:        "tenant.quota.set",
+		ActorPubkey:   actor,
+		SubjectPubkey: tenant.OwnerPubkey,
+		NewValues:     map[string]any{"quota_limit": req.Limit},
+		Metadata:      map[string]any{"source": "admin"},
+		Signature:     sig,
+	}); err != nil {
+		abortStore(c, err, "Failed to set tenant quota")
 		return
 	}
 

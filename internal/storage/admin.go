@@ -37,6 +37,45 @@ func toJSON(v any) (any, error) {
 	return b, nil
 }
 
+// ErrAudit means that the audit entry could not be written, so the action was
+// not done either.
+var ErrAudit = errors.New("write audit")
+
+// audited runs an action and writes its audit entries in one transaction: an
+// admin's action is on record, or it does not happen. Without entries (the same
+// action by the person or by a service) it just runs.
+func (s *Storage) audited(ctx context.Context, entries []AuditEntry, action func(dbtx) error) error {
+	if len(entries) == 0 {
+		return action(s.db)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // ErrTxDone after Commit is expected
+	if err := action(tx); err != nil {
+		return err
+	}
+	if err := writeAudits(ctx, tx, entries); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// dbtx is the database, or a transaction on it.
+type dbtx interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func writeAudits(ctx context.Context, tx *sql.Tx, entries []AuditEntry) error {
+	for _, e := range entries {
+		if err := writeAudit(ctx, tx, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // writeAudit inserts an audit row within an existing transaction.
 func writeAudit(ctx context.Context, tx *sql.Tx, e AuditEntry) error {
 	oldV, err := toJSON(e.OldValues)
@@ -65,14 +104,14 @@ func writeAudit(ctx context.Context, tx *sql.Tx, e AuditEntry) error {
 		VALUES ($1, $2, $3, $4, 'user', $5, $6, $7, $8, $9)
 	`, e.TableName, e.RecordID, e.Action, e.ActorPubkey, oldV, newV, meta, e.Signature, subjectPubkey)
 	if err != nil {
-		return fmt.Errorf("write audit: %w", err)
+		return fmt.Errorf("%w: %w", ErrAudit, err)
 	}
 	return nil
 }
 
-// LogAdminAudit writes a single audit row in its own transaction. Use for
-// actions whose primary mutation already has its own bookkeeping (e.g. credits,
-// which also records credit_history).
+// LogAdminAudit writes a single audit row in its own transaction. Only for what
+// was done elsewhere (a mail domain, at cloistr-email): here, the action and its
+// entry share a transaction.
 func (s *Storage) LogAdminAudit(ctx context.Context, e AuditEntry) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -127,6 +166,11 @@ func (s *Storage) SetUserEnabled(ctx context.Context, actor, sig, pubkey string,
 	}
 	defer func() { _ = tx.Rollback() }() // ErrTxDone after Commit is expected
 
+	if !enabled { // also somebody who has never used Me
+		if err := ensureUser(ctx, tx, pubkey); err != nil {
+			return err
+		}
+	}
 	var was, admin bool
 	err = tx.QueryRowContext(ctx, `SELECT enabled, is_platform_admin FROM users WHERE pubkey = $1 FOR UPDATE`, pubkey).Scan(&was, &admin)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -605,7 +649,7 @@ type AddressSummary struct {
 type UserLookup struct {
 	Pubkey    string           `json:"pubkey"`
 	Addresses []AddressSummary `json:"addresses"`
-	Enabled bool `json:"enabled"` // false = suspended
+	Enabled   bool             `json:"enabled"` // false = suspended
 }
 
 // AdminLookupUser resolves a canonical username+domain to a pubkey and returns
@@ -1084,4 +1128,3 @@ func (s *Storage) ListAudit(ctx context.Context, f AuditListFilter) ([]AuditRow,
 	}
 	return out, rows.Err()
 }
-

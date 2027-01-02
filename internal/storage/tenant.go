@@ -24,7 +24,7 @@ type TenantMember struct {
 // CreateTenant inserts a new tenant. Also ensures the owner has a users row:
 // production's tenants.owner_pubkey references users(pubkey), so a fresh owner
 // key would otherwise fail the foreign key.
-func (s *Storage) CreateTenant(ctx context.Context, id, ownerPubkey string) (*Tenant, error) {
+func (s *Storage) CreateTenant(ctx context.Context, id, ownerPubkey string, audit ...AuditEntry) (*Tenant, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin tx: %w", err)
@@ -48,6 +48,9 @@ func (s *Storage) CreateTenant(ctx context.Context, id, ownerPubkey string) (*Te
 	`, id, ownerPubkey).Scan(&t.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("create tenant: %w", err)
+	}
+	if err := writeAudits(ctx, tx, audit); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit tenant: %w", err)
@@ -136,17 +139,19 @@ func (s *Storage) ListTenantMembers(ctx context.Context, tenantID string) ([]Ten
 }
 
 // SetTenantQuota sets or updates the quota limit for a tenant + quota type.
-func (s *Storage) SetTenantQuota(ctx context.Context, tenantID, quotaType string, limit int64) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO tenant_quotas (tenant_id, quota_type_id, quota_limit)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (tenant_id, quota_type_id) DO UPDATE
-		SET quota_limit = EXCLUDED.quota_limit
-	`, tenantID, quotaType, limit)
-	if err != nil {
-		return fmt.Errorf("set tenant quota: %w", err)
-	}
-	return nil
+func (s *Storage) SetTenantQuota(ctx context.Context, tenantID, quotaType string, limit int64, audit ...AuditEntry) error {
+	return s.audited(ctx, audit, func(db dbtx) error {
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO tenant_quotas (tenant_id, quota_type_id, quota_limit)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (tenant_id, quota_type_id) DO UPDATE
+			SET quota_limit = EXCLUDED.quota_limit
+		`, tenantID, quotaType, limit)
+		if err != nil {
+			return fmt.Errorf("set tenant quota: %w", err)
+		}
+		return nil
+	})
 }
 
 // GetTenantForPubkey returns the tenant a pubkey belongs to, or nil if none.

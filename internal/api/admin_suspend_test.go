@@ -75,6 +75,24 @@ func TestAdminSuspend_AndRestore(t *testing.T) {
 	}
 }
 
+// Somebody who has never used Me is kept out from the start.
+func TestAdminSuspend_BeforeTheFirstVisit(t *testing.T) {
+	h, db := pgHandler(t)
+	pk := randHex(t, 32)
+	if code, body := adminPost(t, h.adminSetUserEnabled, `{"pubkey":"`+pk+`","enabled":false,"reason":"spam"}`); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	if err := h.store.EnsureUser(t.Context(), pk); err != nil { // what a first visit does
+		t.Fatal(err)
+	}
+	if on, err := h.store.UserEnabled(t.Context(), pk); err != nil || on {
+		t.Errorf("enabled = %v (%v)", on, err)
+	}
+	if got := auditOf(t, db, pk); got != "account.suspend:true>false:spam" {
+		t.Errorf("on record: %q", got)
+	}
+}
+
 func TestAdminSuspend_Refuses(t *testing.T) {
 	h, db := pgHandler(t)
 	a, admin := addressWithWallet(t, h, db), addressWithWallet(t, h, db)
@@ -86,7 +104,7 @@ func TestAdminSuspend_Refuses(t *testing.T) {
 		"without a reason":     {`{"pubkey":"` + a.owner + `","enabled":false,"reason":" "}`, http.StatusBadRequest},
 		"without saying which": {`{"pubkey":"` + a.owner + `","reason":"x"}`, http.StatusBadRequest},
 		"no key":               {`{"pubkey":"abc","enabled":false,"reason":"x"}`, http.StatusBadRequest},
-		"nobody":               {`{"pubkey":"` + randHex(t, 32) + `","enabled":false,"reason":"x"}`, http.StatusNotFound},
+		"lifting for nobody":   {`{"pubkey":"` + randHex(t, 32) + `","enabled":true}`, http.StatusNotFound},
 		"a platform admin":     {`{"pubkey":"` + admin.owner + `","enabled":false,"reason":"x"}`, http.StatusConflict},
 	} {
 		if code, body := adminPost(t, h.adminSetUserEnabled, c.body); code != c.code {

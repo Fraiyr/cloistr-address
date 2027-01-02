@@ -181,6 +181,10 @@ func abortStore(c *gin.Context, err error, msg string) {
 		return
 	}
 	slog.Error(msg, "error", err)
+	if errors.Is(err, storage.ErrAudit) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Nothing was changed: this could not be written to the admin record, and no admin action is done without it. The service's log says why."})
+		return
+	}
 	c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
 }
 
@@ -424,14 +428,8 @@ func (h *Handler) adminSetLightning(c *gin.Context) {
 		return
 	}
 
-	if err := h.store.UpsertLightningConfig(ctx, addr.ID, addr.Pubkey, req.Mode, req.ProxyAddress); err != nil {
-		slog.Error("admin set_lightning failed", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update lightning config"})
-		return
-	}
-
 	actor, sig := adminActor(c)
-	_ = h.store.LogAdminAudit(ctx, storage.AuditEntry{
+	if err := h.store.UpsertLightningConfig(ctx, addr.ID, addr.Pubkey, req.Mode, req.ProxyAddress, storage.AuditEntry{
 		TableName:     "address_lightning",
 		RecordID:      strconv.FormatInt(addr.ID, 10),
 		Action:        "lightning.set",
@@ -439,7 +437,10 @@ func (h *Handler) adminSetLightning(c *gin.Context) {
 		SubjectPubkey: addr.Pubkey,
 		NewValues:     map[string]any{"mode": req.Mode, "proxy_address": req.ProxyAddress},
 		Signature:     sig,
-	})
+	}); err != nil {
+		abortStore(c, err, "Failed to update lightning config")
+		return
+	}
 
 	slog.Info("admin set lightning config",
 		"username", req.Username, "domain", domain,
@@ -680,12 +681,8 @@ func (h *Handler) adminGrantCredits(c *gin.Context) {
 	}
 	actor, sig := adminActor(c)
 	ctx := c.Request.Context()
-	if err := h.store.AddCredits(ctx, req.Pubkey, req.AmountSats, req.Reason, req.ReferenceID); err != nil {
-		abortStore(c, err, "Failed to grant credits")
-		return
-	}
-	// credit_history already records the change; add a signed admin audit row too.
-	if err := h.store.LogAdminAudit(ctx, storage.AuditEntry{
+	// credit_history records the change too, without who did it.
+	if err := h.store.AddCredits(ctx, req.Pubkey, req.AmountSats, req.Reason, req.ReferenceID, storage.AuditEntry{
 		TableName:     "pubkey_credits",
 		RecordID:      req.Pubkey,
 		Action:        "credits.grant",
@@ -695,7 +692,8 @@ func (h *Handler) adminGrantCredits(c *gin.Context) {
 		Metadata:      map[string]any{"source": "admin"},
 		Signature:     sig,
 	}); err != nil {
-		slog.Warn("credits granted but audit write failed", "pubkey", safePrefix(req.Pubkey), "error", err)
+		abortStore(c, err, "Failed to grant credits")
+		return
 	}
 	balance, _ := h.store.GetCredits(ctx, req.Pubkey)
 	c.JSON(http.StatusOK, GrantCreditsResponse{

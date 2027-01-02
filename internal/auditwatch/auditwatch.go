@@ -1,6 +1,11 @@
 // Package auditwatch checks the admin record from time to time and notes its
 // newest entry in the service log: kept elsewhere, it shows when entries were
 // taken off the end, which the record itself cannot.
+//
+// The note a process holds ends with it: after a restart a record cut at its end
+// reads as whole again, and its last id rises with the next entry. The proof is to
+// compare with the lines kept outside: an id noted there must still be in the
+// record, with that hash.
 package auditwatch
 
 import (

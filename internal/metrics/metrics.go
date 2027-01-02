@@ -55,7 +55,7 @@ var (
 	})
 	AuditLastID = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "cloistr_address_audit_last_id",
-		Help: "Id of the newest entry of the admin record; it never falls",
+		Help: "Id of the newest entry of the admin record. It falls if entries are taken off the end, but only until the next one is written",
 	})
 	AuditChecked = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "cloistr_address_audit_checked_timestamp_seconds",

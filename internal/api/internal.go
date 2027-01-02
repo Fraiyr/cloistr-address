@@ -285,6 +285,20 @@ func (h *Handler) verifyAddress(c *gin.Context) {
 		return
 	}
 
+	// Mail asks this before somebody sends: a suspended account sends nothing,
+	// while its names go on receiving.
+	enabled, err := h.store.UserEnabled(ctx, pubkey)
+	if err != nil {
+		slog.Error("account lookup failed", "error", err)
+		c.Header("Retry-After", "30")
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Addresses cannot be checked right now. Try again shortly."})
+		return
+	}
+	if !enabled {
+		c.JSON(http.StatusOK, VerifyAddressResponse{Valid: false})
+		return
+	}
+
 	slog.Info("address verified",
 		"username", username,
 		"pubkey", pubkey[:8]+"...",

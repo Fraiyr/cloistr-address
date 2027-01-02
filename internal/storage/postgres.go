@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -121,7 +122,7 @@ func (s *Storage) Close() error {
 }
 
 // GetAddressByUsername retrieves an active address by username and domain.
-// NIP-05 and LNURLP use this; each (username, domain) is unique among active rows.
+// NIP-05 and LNURLP use this; each (username, domain) is unique, withdrawn rows included.
 func (s *Storage) GetAddressByUsername(ctx context.Context, username, domain string) (*Address, error) {
 	addr := &Address{}
 	err := s.db.QueryRowContext(ctx, `
@@ -333,10 +334,14 @@ func (s *Storage) IsUsernameAvailable(ctx context.Context, username string) (boo
 // reserved for a specific pubkey is available to that pubkey and to nobody
 // else. is_username_available() only refuses reservations with no owner, so
 // the owned case is checked here rather than by changing the shared function.
+// So is a withdrawn name, which that function calls free: its row still holds
+// the name, and a buyer would pay and not get it.
 func (s *Storage) IsUsernameAvailableFor(ctx context.Context, username, pubkey string) (bool, error) {
 	var available bool
 	err := s.db.QueryRowContext(ctx, `
 		SELECT is_username_available($1) AND NOT EXISTS (
+			SELECT 1 FROM addresses WHERE username = LOWER($1)
+		) AND NOT EXISTS (
 			SELECT 1 FROM reserved_usernames
 			WHERE username = LOWER($1)
 			  AND reserved_for_pubkey IS NOT NULL
@@ -381,14 +386,29 @@ func (s *Storage) CanRegisterUsername(ctx context.Context, username, pubkey stri
 	return canRegister, nil
 }
 
-// GetUsernamePrice returns the price in sats for a username based on length
-func (s *Storage) GetUsernamePrice(ctx context.Context, usernameLength int) (int64, error) {
-	var price int64
-	err := s.db.QueryRowContext(ctx, `SELECT get_username_price($1)`, usernameLength).Scan(&price)
-	if err != nil {
-		return 0, fmt.Errorf("failed to get username price: %w", err)
+// ErrNotForSale means the price list has the thing switched off, or has no price
+// for it. There is no default price: one would sell what was switched off.
+var ErrNotForSale = errors.New("not for sale")
+
+// PriceForLength returns the tier a name of this length belongs to and its price
+// in sats, or ErrNotForSale. It reads the price list itself: the database's
+// get_username_price() answers 1000 for a length whose tier is switched off. If
+// tiers overlap the dearest counts, also when that one is switched off.
+func (s *Storage) PriceForLength(ctx context.Context, length int) (tier string, priceSats int64, err error) {
+	var enabled bool
+	err = s.db.QueryRowContext(ctx, `
+		SELECT tier_name, price_sats, enabled FROM username_tiers
+		WHERE $1 >= min_length AND (max_length IS NULL OR $1 <= max_length)
+		ORDER BY price_sats DESC
+		LIMIT 1
+	`, length).Scan(&tier, &priceSats, &enabled)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !enabled {
+		return "", 0, ErrNotForSale
 	}
-	return price, nil
+	if err != nil {
+		return "", 0, fmt.Errorf("failed to get name price: %w", err)
+	}
+	return tier, priceSats, nil
 }
 
 // CountRealAddresses returns how many CLAIMED addresses a pubkey holds.
@@ -548,40 +568,21 @@ func (s *Storage) QuotaGrantExists(ctx context.Context, referenceID string) (boo
 
 // GetProductPriceSats reads a one-time product's price from the catalog.
 //
-// Returns ErrProductNotFound when the row is absent, so a caller can tell "this
-// product is not configured" from "this product is free" — the same distinction
-// that made a failed price lookup render as "Free" on the signup page.
+// ErrNotForSale when the product is switched off or absent, so a caller can tell
+// that from "this product is free": a failed price lookup once rendered as "Free"
+// on the signup page.
 func (s *Storage) GetProductPriceSats(ctx context.Context, productID string) (int64, error) {
 	var price int64
+	var enabled bool
 	err := s.db.QueryRowContext(ctx,
-		`SELECT price_sats FROM products WHERE id = $1`, productID).Scan(&price)
-	if err == sql.ErrNoRows {
-		return 0, ErrProductNotFound
+		`SELECT price_sats, enabled FROM products WHERE id = $1`, productID).Scan(&price, &enabled)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !enabled {
+		return 0, ErrNotForSale
 	}
 	if err != nil {
 		return 0, fmt.Errorf("failed to get product price: %w", err)
 	}
 	return price, nil
-}
-
-// GetUsernameTier returns the tier name for a given username length
-func (s *Storage) GetUsernameTier(ctx context.Context, usernameLength int) (string, error) {
-	var tierName string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT tier_name FROM username_tiers
-		WHERE enabled = true
-		  AND $1 >= min_length
-		  AND (max_length IS NULL OR $1 <= max_length)
-		ORDER BY price_sats DESC
-		LIMIT 1
-	`, usernameLength).Scan(&tierName)
-	if err == sql.ErrNoRows {
-		return "standard", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("failed to get username tier: %w", err)
-	}
-	return tierName, nil
 }
 
 // GetAllActiveAddresses retrieves all active addresses for NIP-05 bulk response.
@@ -820,7 +821,7 @@ func (s *Storage) RegisterAddress(ctx context.Context, username, domain, pubkey 
 // Returns the address if successful, nil if username was taken or reserved.
 //
 // Alias pricing: pricing is determined by username length via username_tiers
-// (GetUsernamePrice / GetUsernameTier by the caller), so alias registrations
+// (PriceForLength by the caller), so alias registrations
 // are priced identically to first-address registrations for the same name length.
 // No special-casing needed here.
 func (s *Storage) AtomicRegisterAddress(ctx context.Context, username, domain, pubkey string, autoAssigned bool) (*Address, error) {
@@ -848,14 +849,14 @@ func registerAddressTx(ctx context.Context, tx *sql.Tx, username, domain, pubkey
 	err := tx.QueryRowContext(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM addresses
-			WHERE username = $1 AND domain = $2 AND active = true
+			WHERE username = $1 AND domain = $2
 		)
 	`, username, domain).Scan(&exists)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check availability: %w", err)
 	}
 	if exists {
-		return nil, nil // Username taken
+		return nil, nil // Username taken, or withdrawn
 	}
 
 	// Check reserved. A name reserved for this pubkey is theirs to claim.
@@ -890,7 +891,8 @@ func registerAddressTx(ctx context.Context, tx *sql.Tx, username, domain, pubkey
 	// An auto-assigned address is only for an identity with none. EnsureAutoAddress
 	// counts before this transaction, so a concurrent ensure may have committed one
 	// since: re-check here, or it would add a second, non-primary auto address.
-	// (Concurrent ensures that both see zero here are left to idx_addresses_one_primary.)
+	// Concurrent ensures, on two pods say, can both see zero here: the insert
+	// below then waits for the first one and does nothing.
 	if autoAssigned && existingActive > 0 {
 		return nil, nil
 	}
@@ -921,16 +923,24 @@ func registerAddressTx(ctx context.Context, tx *sql.Tx, username, domain, pubkey
 	// Register the address. verified=TRUE: it belongs to the pubkey that
 	// authenticated or paid for it, and cloistr-email refuses to send from (or
 	// open mail for) an unverified address.
+	onConflict := "" // a claimed name's conflict is an error
+	if autoAssigned {
+		onConflict = "ON CONFLICT DO NOTHING"
+	}
 	addr := &Address{}
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO addresses (username, domain, pubkey, active, verified, is_primary, nip05_active, auto_assigned, created_at, updated_at)
 		VALUES ($1, $2, $3, true, true, $4, $4, $5, NOW(), NOW())
+		`+onConflict+`
 		RETURNING id, username, domain, pubkey, active, verified, is_primary, nip05_active, created_at, updated_at
 	`, username, domain, pubkey, makePrimary, autoAssigned).Scan(
 		&addr.ID, &addr.Username, &addr.Domain, &addr.Pubkey,
 		&addr.Active, &addr.Verified, &addr.IsPrimary, &addr.NIP05Active,
 		&addr.CreatedAt, &addr.UpdatedAt,
 	)
+	if autoAssigned && errors.Is(err, sql.ErrNoRows) {
+		return nil, nil // somebody else's insert was first
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to insert address: %w", err)
 	}
@@ -968,6 +978,16 @@ func (s *Storage) EnsureUser(ctx context.Context, pubkey string) error {
 		return fmt.Errorf("ensure user: %w", err)
 	}
 	return nil
+}
+
+// UserEnabled reports whether the account may use the platform. An administrator
+// or the abuse ladder switches users.enabled off.
+func (s *Storage) UserEnabled(ctx context.Context, pubkey string) (bool, error) {
+	var enabled bool
+	if err := s.db.QueryRowContext(ctx, `SELECT enabled FROM users WHERE pubkey = $1`, pubkey).Scan(&enabled); err != nil {
+		return false, fmt.Errorf("user enabled: %w", err)
+	}
+	return enabled, nil
 }
 
 // EnsureAutoAddress gives a nameless identity (one that has no active address) a

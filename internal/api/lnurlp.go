@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -306,6 +307,11 @@ func (h *Handler) forwardedInvoice(ctx context.Context, proxyAddress string, amo
 	return &answer.LNURLPCallbackResponse, "", nil
 }
 
+// walletTime is how long a payer waits for the wallet and its relay. It ends
+// well before the gateway's 30 s and the server's WriteTimeout, so that the
+// payer gets Me's own answer and the failure is recorded.
+const walletTime = 12 * time.Second
+
 // handleNWCInvoice generates an invoice using Nostr Wallet Connect
 func (h *Handler) handleNWCInvoice(c *gin.Context, ctx context.Context, lnConfig *storage.AddressLightning, amount int64, comment string, username string) {
 	// Check if NWC encryption is configured
@@ -360,10 +366,14 @@ func (h *Handler) handleNWCInvoice(c *gin.Context, ctx context.Context, lnConfig
 		return
 	}
 
+	walletCtx, cancel := context.WithTimeout(ctx, walletTime) // ctx itself stays good for the database
+	defer cancel()
+
 	// Connect to relay
-	if err := client.Connect(ctx); err != nil {
+	if err := client.Connect(walletCtx); err != nil {
 		slog.Error("failed to connect to NWC relay", "username", username, "relay", lnConfig.NWCRelayURL, "error", err)
 		metrics.LNURLRequests.WithLabelValues("callback", "nwc_error").Inc()
+		h.recordNWCError(ctx, lnConfig.AddressID, err)
 		c.JSON(http.StatusOK, LNURLErrorResponse{
 			Status: "ERROR",
 			Reason: "Failed to connect to wallet relay",
@@ -379,7 +389,7 @@ func (h *Handler) handleNWCInvoice(c *gin.Context, ctx context.Context, lnConfig
 	}
 
 	// Request invoice
-	invoiceResp, err := client.MakeInvoice(ctx, nwc.MakeInvoiceRequest{
+	invoiceResp, err := client.MakeInvoice(walletCtx, nwc.MakeInvoiceRequest{
 		Amount:      amount,
 		Description: description,
 		Expiry:      3600, // 1 hour expiry
@@ -392,14 +402,7 @@ func (h *Handler) handleNWCInvoice(c *gin.Context, ctx context.Context, lnConfig
 	if err != nil {
 		slog.Error("NWC make_invoice failed", "username", username, "error", err)
 		metrics.LNURLRequests.WithLabelValues("callback", "nwc_error").Inc()
-
-		// Update error tracking in database. Best-effort: the user already gets
-		// an error response either way, but a failure here means the wallet's
-		// health history is wrong, which is worth a log line.
-		if uerr := h.store.UpdateNWCError(ctx, lnConfig.AddressID, err.Error()); uerr != nil {
-			slog.Warn("failed to record NWC error", "address_id", lnConfig.AddressID, "error", uerr)
-		}
-
+		h.recordNWCError(ctx, lnConfig.AddressID, err)
 		c.JSON(http.StatusOK, LNURLErrorResponse{
 			Status: "ERROR",
 			Reason: "Failed to generate invoice from wallet",
@@ -423,6 +426,15 @@ func (h *Handler) handleNWCInvoice(c *gin.Context, ctx context.Context, lnConfig
 		PR:     invoiceResp.Invoice,
 		Routes: []interface{}{},
 	})
+}
+
+// recordNWCError notes a wallet's failure. Best-effort: the payer already gets
+// an error, but a failure here means the wallet's health history is wrong,
+// which is worth a log line.
+func (h *Handler) recordNWCError(ctx context.Context, addressID int64, err error) {
+	if uerr := h.store.UpdateNWCError(ctx, addressID, err.Error()); uerr != nil {
+		slog.Warn("failed to record NWC error", "address_id", addressID, "error", uerr)
+	}
 }
 
 // handleHostedInvoice handles hosted Lightning mode (stub for future implementation)

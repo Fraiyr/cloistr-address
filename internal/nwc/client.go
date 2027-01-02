@@ -136,8 +136,9 @@ func ParseConnectionURI(uri string) (*ConnectionConfig, error) {
 	}, nil
 }
 
-// The wallet's relay is a host the user names: see package outbound.
-var relayHTTP = outbound.NewWebSocketClient()
+// RelayHTTP opens the connections to wallets' relays, hosts the users name: see
+// package outbound. Only tests replace it.
+var RelayHTTP = outbound.NewWebSocketClient()
 
 // NewClient creates a new NWC client from a connection config
 func NewClient(config ConnectionConfig) (*Client, error) {
@@ -151,7 +152,7 @@ func NewClient(config ConnectionConfig) (*Client, error) {
 		config:       config,
 		clientPubkey: pubkey,
 		clientSecret: config.Secret,
-		http:         relayHTTP,
+		http:         RelayHTTP,
 		useNIP44:     true, // Default to NIP-44, will fallback to NIP-04 if needed
 	}, nil
 }
@@ -317,6 +318,9 @@ func (c *Client) sendRequest(ctx context.Context, req NWCRequest) (*NWCResponse,
 	case err := <-errChan:
 		return nil, err
 	default:
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = ErrTimeout
+		}
 		return nil, err
 	}
 }

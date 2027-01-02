@@ -1,10 +1,13 @@
 package api
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/storage"
 )
 
 // PricingTier is one length-based price, as the signup page should display it.
@@ -21,8 +24,8 @@ type PricingTiersResponse struct {
 	// AdditionalAddressSats is what a SECOND or later free-tier name costs.
 	// Without it the free tier is only half the truth: the first 6+ name is
 	// free, the next one is not, and a table showing only "Free" would be as
-	// wrong as the hardcoded one it replaces.
-	AdditionalAddressSats int64 `json:"additional_address_sats"`
+	// wrong as the hardcoded one it replaces. Null: further names are not for sale.
+	AdditionalAddressSats *int64 `json:"additional_address_sats"`
 }
 
 // listPricingTiers serves the public price list.
@@ -58,8 +61,11 @@ func (h *Handler) listPricingTiers(c *gin.Context) {
 		return
 	}
 
-	additional, err := h.additionalAddressPrice(ctx)
-	if err != nil {
+	var additional *int64
+	price, err := h.store.GetProductPriceSats(ctx, AdditionalAddressProductID)
+	if err == nil {
+		additional = &price
+	} else if !errors.Is(err, storage.ErrNotForSale) {
 		slog.Error("failed to read additional-address price", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})
 		return

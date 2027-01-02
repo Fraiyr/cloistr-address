@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -299,11 +300,11 @@ func TestBunker_RequestsAreSignedByTheBunkersKey(t *testing.T) {
 	srv, seen := nip98Server(t)
 	keyFile := filepath.Join(t.TempDir(), "client.key")
 
-	// --bunker flag, and a body-bearing call so the payload tag is checked too.
+	// --bunker-file, and a body-bearing call so the payload tag is checked too.
 	_, stderr, err := runCLI(t, map[string]string{
 		"CLOISTR_ADMIN_API":             srv.URL,
 		"CLOISTR_ADMIN_CLIENT_KEY_FILE": keyFile,
-	}, "--bunker", b.url(), "quota", "set", "--user", strings.Repeat("a", 64), "--type", "storage_bytes", "--limit", "5")
+	}, "--bunker-file", bunkerFile(t, b.url()+"\n", 0o600), "quota", "set", "--user", strings.Repeat("a", 64), "--type", "storage_bytes", "--limit", "5")
 	if err != nil {
 		t.Fatalf("run: %v (stderr %q)", err, stderr)
 	}
@@ -316,7 +317,7 @@ func TestBunker_RequestsAreSignedByTheBunkersKey(t *testing.T) {
 	}
 }
 
-func TestBunker_EnvVarWorksLikeTheFlag(t *testing.T) {
+func TestBunker_EnvVarWorksLikeTheFile(t *testing.T) {
 	adminSK, adminPK := keypair(t)
 	b := newStubBunker(t, adminSK)
 	srv, seen := nip98Server(t)
@@ -331,6 +332,109 @@ func TestBunker_EnvVarWorksLikeTheFlag(t *testing.T) {
 	}
 	if got := seen(); len(got) != 1 || got[0].pubkey != adminPK {
 		t.Fatalf("server saw %+v; want one request signed by %s", got, adminPK[:8])
+	}
+}
+
+func bunkerFile(t *testing.T, content string, mode os.FileMode) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "bunker.url")
+	if err := os.WriteFile(p, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil { // WriteFile's mode is subject to umask
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A URL on the command line puts its secret in the process list and the shell
+// history, so every spelling is refused, without repeating the secret.
+func TestBunker_URLOnTheCommandLineIsRefused(t *testing.T) {
+	adminSK, _ := keypair(t)
+	b := newStubBunker(t, adminSK)
+	for name, args := range map[string][]string{
+		"separate":    {"--bunker", b.url(), "me"},
+		"equals":      {"--bunker=" + b.url(), "me"},
+		"single dash": {"-bunker=" + b.url(), "me"},
+		"as the file": {"--bunker-file", b.url(), "me"},
+		"in capitals": {"--bunker-file", strings.Replace(b.url(), "bunker", "BUNKER", 1), "me"},
+		"in quotes":   {"--bunker-file", `"` + b.url() + `"`, "me"},
+		"mistyped":    {"--bunkr=" + b.url(), "me"},
+		"capital":     {"--Bunker=" + b.url(), "me"},
+		"other flag":  {"--bunker-url=" + b.url(), "me"},
+		"no hyphen":   {"--bunkerfile=" + b.url(), "me"},
+		"no dashes":   {"bunker=" + b.url(), "me"},
+		"bare":        {b.url()},
+		"quota":       {"quota", "--bunker=" + b.url()},
+		"address":     {"address", "--bunker=" + b.url()},
+		"tenant":      {"tenant", b.url()},
+		"bad syntax":  {"quota", "set", "-=" + b.url()},
+		"after me":    {"me", "--bunker", b.url()},
+		"secret only": {"me", "secret=" + b.secret},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, seen := nip98Server(t)
+			out, stderr, err := runCLI(t, map[string]string{
+				"CLOISTR_ADMIN_API":             srv.URL,
+				"CLOISTR_ADMIN_CLIENT_KEY_FILE": filepath.Join(t.TempDir(), "client.key"),
+			}, args...)
+			if !errors.Is(err, errUsage) {
+				t.Errorf("err = %v; want a usage error", err)
+			}
+			if !strings.Contains(stderr, "--bunker-file") || !strings.Contains(stderr, "CLOISTR_ADMIN_BUNKER") {
+				t.Errorf("refusal does not name the alternatives: %q", stderr)
+			}
+			if strings.Contains(out+stderr, b.secret) {
+				t.Error("refusal repeated the bunker secret")
+			}
+			if len(seen()) != 0 {
+				t.Error("a request was sent")
+			}
+		})
+	}
+}
+
+// What is not understood is not repeated, and a signer named after the command
+// is not ignored.
+func TestUnknownArgumentsAreNotRepeated(t *testing.T) {
+	const typed = "hunter2"
+	for _, args := range [][]string{{typed}, {"--bunkr=" + typed}, {"me", "--bunker", typed}, {"me", "--bunker-file", typed},
+		{"address", typed}, {"reserve", typed}, {"quota", typed}, {"credits", typed}, {"tier", typed}, {"tenant", typed}, {"audit", typed}} {
+		srv, seen := nip98Server(t)
+		out, stderr, err := runCLI(t, map[string]string{"CLOISTR_ADMIN_API": srv.URL}, args...)
+		if err == nil || strings.Contains(out+stderr+err.Error(), typed) {
+			t.Errorf("%q: err = %v, stderr = %q; want an error without the argument", args, err, stderr)
+		}
+		if len(seen()) != 0 {
+			t.Errorf("%q: a request was sent", args)
+		}
+	}
+}
+
+// A named file that cannot be used is an error. It must not fall back to the
+// environment, which may name a different signer.
+func TestBunker_UnusableFileIsRefused(t *testing.T) {
+	adminSK, _ := keypair(t)
+	b := newStubBunker(t, adminSK)
+	for name, tc := range map[string]struct{ path, want string }{
+		"readable by others": {bunkerFile(t, b.url(), 0o644), "chmod 600"},
+		"empty":              {bunkerFile(t, "\n", 0o600), "empty"},
+		"missing":            {filepath.Join(t.TempDir(), "none"), "no such file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, seen := nip98Server(t)
+			_, stderr, err := runCLI(t, map[string]string{
+				"CLOISTR_ADMIN_API":             srv.URL,
+				"CLOISTR_ADMIN_BUNKER":          b.url(),
+				"CLOISTR_ADMIN_CLIENT_KEY_FILE": filepath.Join(t.TempDir(), "client.key"),
+			}, "--bunker-file", tc.path, "me")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v (stderr %q); want it to contain %q", err, stderr, tc.want)
+			}
+			if len(seen()) != 0 {
+				t.Error("a request was sent")
+			}
+		})
 	}
 }
 

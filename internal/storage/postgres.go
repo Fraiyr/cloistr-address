@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -890,7 +891,8 @@ func registerAddressTx(ctx context.Context, tx *sql.Tx, username, domain, pubkey
 	// An auto-assigned address is only for an identity with none. EnsureAutoAddress
 	// counts before this transaction, so a concurrent ensure may have committed one
 	// since: re-check here, or it would add a second, non-primary auto address.
-	// (Concurrent ensures that both see zero here are left to idx_addresses_one_primary.)
+	// Concurrent ensures, on two pods say, can both see zero here: the insert
+	// below then waits for the first one and does nothing.
 	if autoAssigned && existingActive > 0 {
 		return nil, nil
 	}
@@ -921,16 +923,24 @@ func registerAddressTx(ctx context.Context, tx *sql.Tx, username, domain, pubkey
 	// Register the address. verified=TRUE: it belongs to the pubkey that
 	// authenticated or paid for it, and cloistr-email refuses to send from (or
 	// open mail for) an unverified address.
+	onConflict := "" // a claimed name's conflict is an error
+	if autoAssigned {
+		onConflict = "ON CONFLICT DO NOTHING"
+	}
 	addr := &Address{}
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO addresses (username, domain, pubkey, active, verified, is_primary, nip05_active, auto_assigned, created_at, updated_at)
 		VALUES ($1, $2, $3, true, true, $4, $4, $5, NOW(), NOW())
+		`+onConflict+`
 		RETURNING id, username, domain, pubkey, active, verified, is_primary, nip05_active, created_at, updated_at
 	`, username, domain, pubkey, makePrimary, autoAssigned).Scan(
 		&addr.ID, &addr.Username, &addr.Domain, &addr.Pubkey,
 		&addr.Active, &addr.Verified, &addr.IsPrimary, &addr.NIP05Active,
 		&addr.CreatedAt, &addr.UpdatedAt,
 	)
+	if autoAssigned && errors.Is(err, sql.ErrNoRows) {
+		return nil, nil // somebody else's insert was first
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to insert address: %w", err)
 	}

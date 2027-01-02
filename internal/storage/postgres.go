@@ -976,6 +976,16 @@ func (s *Storage) EnsureUser(ctx context.Context, pubkey string) error {
 	return nil
 }
 
+// UserEnabled reports whether the account may use the platform. An administrator
+// or the abuse ladder switches users.enabled off.
+func (s *Storage) UserEnabled(ctx context.Context, pubkey string) (bool, error) {
+	var enabled bool
+	if err := s.db.QueryRowContext(ctx, `SELECT enabled FROM users WHERE pubkey = $1`, pubkey).Scan(&enabled); err != nil {
+		return false, fmt.Errorf("user enabled: %w", err)
+	}
+	return enabled, nil
+}
+
 // EnsureAutoAddress gives a nameless identity (one that has no active address) a
 // readable auto-assigned adjective-noun-NNNN address so email delivery and Lightning
 // zaps work at all. It is a no-op if the pubkey already has any active address. The

@@ -19,7 +19,7 @@ type AuditEntry struct {
 	RecordID      string
 	Action        string
 	ActorPubkey   string
-	SubjectPubkey string // who the action was about (indexed; not in chain hash)
+	SubjectPubkey string // who the action was about (indexed; in the chain hash since version 2)
 	OldValues     any    // marshaled to JSONB (nil = NULL)
 	NewValues     any    // marshaled to JSONB (nil = NULL)
 	Metadata      any    // {source, user_agent, request_id, ...}

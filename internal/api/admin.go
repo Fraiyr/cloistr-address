@@ -75,6 +75,7 @@ func (h *Handler) registerAdminRoutes(r *gin.Engine) {
 
 		// Audit
 		admin.GET("/audit", h.adminListAudit)
+		admin.GET("/audit/verify", h.adminVerifyAudit)
 
 		// Served domains (proxied to cloistr-email; see admin_domains.go)
 		h.registerAdminDomainRoutes(admin)
@@ -739,6 +740,23 @@ func (h *Handler) adminUpdateTier(c *gin.Context) {
 // --- Audit ---
 
 // adminListAudit returns audit log entries with optional filters.
+// adminVerifyAudit walks the whole record and says whether it is as it was
+// written. A record that does not verify is an answer (ok: false), not an error.
+// GET /admin/v1/audit/verify
+func (h *Handler) adminVerifyAudit(c *gin.Context) {
+	report, err := h.store.VerifyAudit(c.Request.Context())
+	if errors.Is(err, storage.ErrNoAuditVerify) {
+		slog.Error("audit verify", "error", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "The record cannot be checked: the database does not have the function for it yet."})
+		return
+	}
+	if err != nil {
+		abortStore(c, err, "Failed to check the record")
+		return
+	}
+	c.JSON(http.StatusOK, report)
+}
+
 // GET /admin/v1/audit
 // Query params:
 //

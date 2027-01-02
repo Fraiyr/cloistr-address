@@ -37,6 +37,7 @@ func TestAdminRoutesRejectMissingAuth(t *testing.T) {
 		{"GET", "/admin/v1/reserved"},
 		{"GET", "/admin/v1/tiers"},
 		{"GET", "/admin/v1/audit"},
+		{"GET", "/admin/v1/audit/verify"},
 		{"GET", "/admin/v1/users/lookup"},
 		{"POST", "/admin/v1/addresses/grant"},
 		{"POST", "/admin/v1/addresses/revoke"},

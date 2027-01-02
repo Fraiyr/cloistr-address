@@ -41,6 +41,7 @@
 //	cloistr-admin tier list
 //	cloistr-admin tier update     --name <tier> --price <sats> [--disabled]
 //	cloistr-admin audit tail      [--limit n] [--action a] [--actor pubkey]
+//	cloistr-admin audit verify    (exit 1 if an entry was changed or taken out; note the last id and hash)
 package main
 
 import (
@@ -84,6 +85,7 @@ func main() {
 // cli carries what one invocation needs. env is the environment lookup
 // (os.Getenv in production) so tests never touch the process environment.
 type cli struct {
+	answer []byte // the last one from the server
 	env    func(string) string
 	stdout io.Writer
 	stderr io.Writer
@@ -354,8 +356,20 @@ func (c *cli) cmdTier(a []string) error {
 }
 
 func (c *cli) cmdAudit(a []string) error {
+	if len(a) == 1 && a[0] == "verify" {
+		if err := c.do(http.MethodGet, "/admin/v1/audit/verify", nil); err != nil {
+			return err
+		}
+		var report struct {
+			OK bool `json:"ok"`
+		}
+		if err := json.Unmarshal(c.answer, &report); err != nil || !report.OK {
+			return errors.New("the record does NOT verify")
+		}
+		return nil
+	}
 	if len(a) == 0 || a[0] != "tail" {
-		return fmt.Errorf("audit subcommand required (tail)")
+		return errors.New("audit subcommand required (tail|verify)")
 	}
 	fs := flag.NewFlagSet("audit", flag.ExitOnError)
 	limit := fs.Int("limit", 50, "max entries")
@@ -422,6 +436,7 @@ func (c *cli) do(method, path string, body map[string]any) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(resp.Body)
+	c.answer = respBody
 
 	// Pretty-print JSON when possible.
 	var pretty bytes.Buffer

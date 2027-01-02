@@ -372,36 +372,63 @@ ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS signature TEXT;   -- NIP-98 schno
 ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS prev_hash TEXT;   -- chain tip at insert time
 ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS entry_hash TEXT;  -- sha256(prev_hash || canonical(row))
 
--- Hash-chain trigger: entry_hash links each row to the previous, so any edit/delete
--- of historical rows is detectable by re-walking the chain. A txn-level advisory lock
--- serializes concurrent inserts so the chain can't fork.
+-- BEGIN audit chain (the same text in Atlas, cloistr-platform/files/unified-platform-schema.sql,
+-- and in cloistr-me, db/test_schema.sql)
+--
+-- Every row carries the hash of the one before it, so a changed row, or one taken
+-- out between two others, is found by walking the chain (cloistr-admin audit verify).
+-- Two limits: rows taken off the END leave no trace, and who can rewrite the whole
+-- table can rewrite the whole chain. So note the last id and hash somewhere else now
+-- and then: 'audit verify' prints them.
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS hash_version SMALLINT;  -- NULL = 1, the first way
+
+-- What entry_hash must be. Version 1 leaves out id, subject_pubkey, metadata,
+-- ip_address and user_agent; version 2 covers every column of the row but
+-- entry_hash. Columns that are NULL are left out, so that a NULLABLE column added
+-- later does not change the hash of older rows; one added with a default would.
+CREATE OR REPLACE FUNCTION audit_log_hash(e audit_log) RETURNS TEXT
+LANGUAGE plpgsql STABLE SET timezone TO 'UTC' AS $$
+BEGIN
+    IF e.hash_version IS NULL THEN
+        RETURN encode(sha256(convert_to(
+            coalesce(e.prev_hash, '')
+            || '|' || coalesce(e.table_name, '')
+            || '|' || coalesce(e.record_id, '')
+            || '|' || coalesce(e.action, '')
+            || '|' || coalesce(e.actor_pubkey, '')
+            || '|' || coalesce(e.actor_type, '')
+            || '|' || coalesce(e.old_values::text, '')
+            || '|' || coalesce(e.new_values::text, '')
+            || '|' || coalesce(e.signature, '')
+            || '|' || coalesce(to_char(e.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), ''), 'UTF8')), 'hex');
+    ELSIF e.hash_version = 2 THEN
+        RETURN (SELECT encode(sha256(convert_to(jsonb_object_agg(f.key, f.value)::text, 'UTF8')), 'hex')
+                FROM jsonb_each(to_jsonb(e) - 'entry_hash') f WHERE f.value <> 'null'::jsonb);
+    END IF;
+    RETURN NULL;  -- a version nobody knows
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION audit_log_chain() RETURNS TRIGGER AS $$
 DECLARE
-    tip TEXT;
-    payload TEXT;
+    tip_id   audit_log.id%TYPE;
+    tip_hash TEXT;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtext('audit_log_chain'));
 
-    SELECT entry_hash INTO tip
-    FROM audit_log
-    WHERE entry_hash IS NOT NULL
-    ORDER BY id DESC
-    LIMIT 1;
+    SELECT id, entry_hash INTO tip_id, tip_hash
+    FROM audit_log WHERE entry_hash IS NOT NULL
+    ORDER BY id DESC LIMIT 1;
 
-    NEW.prev_hash := tip;  -- NULL for the very first entry
+    -- The id was taken before the lock: of two writers at once the later id may
+    -- come first, and the chain would fork. A new id keeps it in id order.
+    IF tip_id >= NEW.id THEN
+        NEW.id := nextval(pg_get_serial_sequence(format('%I.%I', TG_TABLE_SCHEMA, TG_TABLE_NAME), 'id'));
+    END IF;
 
-    payload := coalesce(NEW.prev_hash, '')
-        || '|' || coalesce(NEW.table_name, '')
-        || '|' || coalesce(NEW.record_id, '')
-        || '|' || coalesce(NEW.action, '')
-        || '|' || coalesce(NEW.actor_pubkey, '')
-        || '|' || coalesce(NEW.actor_type, '')
-        || '|' || coalesce(NEW.old_values::text, '')
-        || '|' || coalesce(NEW.new_values::text, '')
-        || '|' || coalesce(NEW.signature, '')
-        || '|' || coalesce(to_char(NEW.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '');
-
-    NEW.entry_hash := encode(digest(payload, 'sha256'), 'hex');
+    NEW.prev_hash    := tip_hash;  -- NULL for the very first entry
+    NEW.hash_version := 2;
+    NEW.entry_hash   := audit_log_hash(NEW);
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -410,3 +437,4 @@ DROP TRIGGER IF EXISTS trg_audit_log_chain ON audit_log;
 CREATE TRIGGER trg_audit_log_chain
     BEFORE INSERT ON audit_log
     FOR EACH ROW EXECUTE FUNCTION audit_log_chain();
+-- END audit chain

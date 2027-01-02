@@ -18,7 +18,8 @@ type AuditEntry struct {
 	TableName     string
 	RecordID      string
 	Action        string
-	ActorPubkey   string
+	ActorPubkey   string // "" when no person acted
+	ActorType     string // "" = user
 	SubjectPubkey string // who the action was about (indexed; in the chain hash since version 2)
 	OldValues     any    // marshaled to JSONB (nil = NULL)
 	NewValues     any    // marshaled to JSONB (nil = NULL)
@@ -97,12 +98,17 @@ func writeAudit(ctx context.Context, tx *sql.Tx, e AuditEntry) error {
 		subjectPubkey = e.SubjectPubkey
 	}
 
+	actorType := e.ActorType
+	if actorType == "" {
+		actorType = "user"
+	}
+
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO audit_log
 			(table_name, record_id, action, actor_pubkey, actor_type,
 			 old_values, new_values, metadata, signature, subject_pubkey)
-		VALUES ($1, $2, $3, $4, 'user', $5, $6, $7, $8, $9)
-	`, e.TableName, e.RecordID, e.Action, e.ActorPubkey, oldV, newV, meta, e.Signature, subjectPubkey)
+		VALUES ($1, $2, $3, NULLIF($4, ''), $10, $5, $6, $7, NULLIF($8, ''), $9)
+	`, e.TableName, e.RecordID, e.Action, e.ActorPubkey, oldV, newV, meta, e.Signature, subjectPubkey, actorType)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrAudit, err)
 	}

@@ -2,10 +2,13 @@ package api
 
 import (
 	"crypto/subtle"
+	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/storage"
 	"github.com/gin-gonic/gin"
 )
 
@@ -15,6 +18,7 @@ type GrantCreditsRequest struct {
 	AmountSats  int64  `json:"amount_sats" binding:"required,min=1"`
 	Reason      string `json:"reason" binding:"required"`
 	ReferenceID string `json:"reference_id,omitempty"` // e.g., relay subscription ID
+	Service     string `json:"service"`                // internal API only: who asks
 }
 
 // GrantCreditsResponse represents the response to a grant credits request
@@ -63,8 +67,10 @@ func (h *Handler) internalAuthMiddleware() gin.HandlerFunc {
 	}
 }
 
+var serviceName = regexp.MustCompile(`^[a-z][a-z0-9-]{1,49}$`)
+
 // grantCredits grants credits to a pubkey (internal API for service-to-service calls)
-// POST /internal/v1/credits/grant
+// POST /internal/v1/credits/grant {"pubkey","amount_sats","reason","reference_id","service"}
 func (h *Handler) grantCredits(c *gin.Context) {
 	ctx := c.Request.Context()
 
@@ -82,11 +88,11 @@ func (h *Handler) grantCredits(c *gin.Context) {
 
 	// Validate reason
 	validReasons := map[string]bool{
-		"relay_bundle":        true, // Relay subscription includes free address credits
-		"relay_upgrade":       true, // Upgrade credit from existing NIP-05
-		"promotional":         true, // Promotional credits
-		"admin_grant":         true, // Admin-granted credits
-		"referral":            true, // Referral program credits
+		"relay_bundle":  true, // Relay subscription includes free address credits
+		"relay_upgrade": true, // Upgrade credit from existing NIP-05
+		"promotional":   true, // Promotional credits
+		"admin_grant":   true, // Admin-granted credits
+		"referral":      true, // Referral program credits
 	}
 	if !validReasons[req.Reason] {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -96,8 +102,27 @@ func (h *Handler) grantCredits(c *gin.Context) {
 		return
 	}
 
-	// Add credits
-	err := h.store.AddCredits(ctx, req.Pubkey, req.AmountSats, req.Reason, req.ReferenceID)
+	// All services share one secret, so the name is what the caller says it is.
+	if !serviceName.MatchString(req.Service) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "service is required: the name of the calling service, such as cloistr-relay"})
+		return
+	}
+
+	// Add credits, on record
+	err := h.store.AddCredits(ctx, req.Pubkey, req.AmountSats, req.Reason, req.ReferenceID, storage.AuditEntry{
+		TableName:     "pubkey_credits",
+		RecordID:      req.Pubkey,
+		Action:        "credits.grant",
+		ActorType:     "service",
+		SubjectPubkey: req.Pubkey,
+		NewValues:     map[string]any{"amount_sats": req.AmountSats, "reason": req.Reason, "reference_id": req.ReferenceID},
+		Metadata:      map[string]any{"source": "internal", "service": req.Service},
+	})
+	if errors.Is(err, storage.ErrAudit) {
+		slog.Error("credits not granted: no audit entry", "service", req.Service, "error", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Nothing was granted: it could not be recorded."})
+		return
+	}
 	if err != nil {
 		slog.Error("failed to grant credits",
 			"pubkey", req.Pubkey,

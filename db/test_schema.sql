@@ -414,6 +414,11 @@ DECLARE
     tip_id   audit_log.id%TYPE;
     tip_hash TEXT;
 BEGIN
+    -- The newest entry is read after the lock. A transaction that sees the table as
+    -- it was when it began would miss it and fork the chain: refused instead.
+    IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+        RAISE EXCEPTION 'audit_log is written in READ COMMITTED transactions only, not %', current_setting('transaction_isolation');
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtext('audit_log_chain'));
 
     SELECT id, entry_hash INTO tip_id, tip_hash

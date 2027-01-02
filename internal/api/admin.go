@@ -739,7 +739,6 @@ func (h *Handler) adminUpdateTier(c *gin.Context) {
 
 // --- Audit ---
 
-// adminListAudit returns audit log entries with optional filters.
 // adminVerifyAudit walks the whole record and says whether it is as it was
 // written. A record that does not verify is an answer (ok: false), not an error.
 // GET /admin/v1/audit/verify
@@ -757,6 +756,7 @@ func (h *Handler) adminVerifyAudit(c *gin.Context) {
 	c.JSON(http.StatusOK, report)
 }
 
+// adminListAudit returns audit log entries with optional filters.
 // GET /admin/v1/audit
 // Query params:
 //

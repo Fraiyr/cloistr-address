@@ -209,6 +209,21 @@ func TestVerifyAudit_ManyAtOnce(t *testing.T) {
 	}
 }
 
+// A transaction that cannot see the newest entry may not write one.
+func TestVerifyAudit_OnlyReadCommittedWrites(t *testing.T) {
+	s, _ := mixedChain(t)
+	for level, ok := range map[sql.IsolationLevel]bool{sql.LevelReadCommitted: true, sql.LevelRepeatableRead: false, sql.LevelSerializable: false} {
+		tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{Isolation: level})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(`INSERT INTO audit_log (table_name, action) VALUES ('t', 'x')`); (err == nil) != ok {
+			t.Errorf("%s: %v, want success %v", level, err, ok)
+		}
+		_ = tx.Rollback()
+	}
+}
+
 func TestVerifyAudit_WithoutTheFunction(t *testing.T) {
 	s, _ := ownChain(t)
 	if _, err := s.VerifyAudit(context.Background()); !errors.Is(err, ErrNoAuditVerify) {

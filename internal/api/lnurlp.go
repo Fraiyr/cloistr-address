@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -306,6 +307,11 @@ func (h *Handler) forwardedInvoice(ctx context.Context, proxyAddress string, amo
 	return &answer.LNURLPCallbackResponse, "", nil
 }
 
+// walletTime is how long a payer waits for the wallet and its relay. It has to
+// end before the server's WriteTimeout (15 s, cmd/address) and the gateway's
+// 30 s, or the payer gets no answer and the failure is not recorded.
+const walletTime = 12 * time.Second
+
 // handleNWCInvoice generates an invoice using Nostr Wallet Connect
 func (h *Handler) handleNWCInvoice(c *gin.Context, ctx context.Context, lnConfig *storage.AddressLightning, amount int64, comment string, username string) {
 	// Check if NWC encryption is configured
@@ -360,8 +366,11 @@ func (h *Handler) handleNWCInvoice(c *gin.Context, ctx context.Context, lnConfig
 		return
 	}
 
+	walletCtx, cancel := context.WithTimeout(ctx, walletTime) // ctx itself stays good for the database
+	defer cancel()
+
 	// Connect to relay
-	if err := client.Connect(ctx); err != nil {
+	if err := client.Connect(walletCtx); err != nil {
 		slog.Error("failed to connect to NWC relay", "username", username, "relay", lnConfig.NWCRelayURL, "error", err)
 		metrics.LNURLRequests.WithLabelValues("callback", "nwc_error").Inc()
 		c.JSON(http.StatusOK, LNURLErrorResponse{
@@ -379,7 +388,7 @@ func (h *Handler) handleNWCInvoice(c *gin.Context, ctx context.Context, lnConfig
 	}
 
 	// Request invoice
-	invoiceResp, err := client.MakeInvoice(ctx, nwc.MakeInvoiceRequest{
+	invoiceResp, err := client.MakeInvoice(walletCtx, nwc.MakeInvoiceRequest{
 		Amount:      amount,
 		Description: description,
 		Expiry:      3600, // 1 hour expiry

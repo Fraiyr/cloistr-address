@@ -266,28 +266,38 @@ func (c *Client) sendRequest(ctx context.Context, req NWCRequest) (*NWCResponse,
 	// Handle incoming events
 	go c.readResponses(sub.Events, respChan, errChan)
 
-	// Publish the request
-	if err := c.relay.Publish(ctx, event); err != nil {
-		if reason, refused := strings.CutPrefix(err.Error(), "msg: "); refused { // go-nostr's mark for the relay's own words
-			return nil, fmt.Errorf("the relay refused the request: %s", knownReason(reason))
-		}
-		return nil, fmt.Errorf("failed to publish request: %w", err)
-	}
+	// Publish the request. The wallet's answer is what counts: it may come
+	// before the relay's OK, or without one.
+	published := make(chan error, 1)
+	go func() { published <- c.relay.Publish(ctx, event) }()
 
 	// Wait for response with timeout
 	timeout := time.After(30 * time.Second)
-	select {
-	case resp := <-respChan:
-		if resp.Error != nil {
-			return nil, fmt.Errorf("%w: %s", ErrWalletError, knownCode(resp.Error.Code))
+	for {
+		select {
+		case resp := <-respChan:
+			if resp.Error != nil {
+				return nil, fmt.Errorf("%w: %s", ErrWalletError, knownCode(resp.Error.Code))
+			}
+			return resp, nil
+		case err := <-errChan:
+			return nil, err
+		case err := <-published:
+			if err == nil || errors.Is(err, nostr.ErrNoOK) && c.relay.IsConnected() {
+				continue // the wallet can still answer
+			}
+			if reason, refused := strings.CutPrefix(err.Error(), "msg: "); refused { // go-nostr's mark for the relay's own words
+				return nil, fmt.Errorf("the relay refused the request: %s", knownReason(reason))
+			}
+			// Not sent again, also if it may have arrived (ErrNoOK): the answer
+			// would come on the connection that is gone. The payer's next try
+			// makes a new invoice, and one that nobody was shown just expires.
+			return nil, fmt.Errorf("failed to publish request: %w", err)
+		case <-timeout:
+			return nil, ErrTimeout
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		return resp, nil
-	case err := <-errChan:
-		return nil, err
-	case <-timeout:
-		return nil, ErrTimeout
-	case <-ctx.Done():
-		return nil, ctx.Err()
 	}
 }
 

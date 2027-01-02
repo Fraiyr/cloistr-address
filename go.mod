@@ -70,4 +70,4 @@ require (
 // from cloistr.5.1 on a relay's NOTICE is not logged word for word. The NWC
 // client tests cover both, closing the client under -race. Drop this once
 // upstream fixes them.
-replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.5.1
+replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.5.2

@@ -167,8 +167,15 @@ func NewClientFromURI(uri string) (*Client, error) {
 
 // Connect establishes a connection to the relay
 func (c *Client) Connect(ctx context.Context) error {
-	relay, err := nostr.RelayConnect(ctx, c.config.RelayURL, nostr.WithHTTPClient(c.http))
+	relay, err := nostr.RelayConnect(ctx, c.config.RelayURL, nostr.WithHTTPClient(c.http),
+		nostr.WithNoticeHandler(func(string) {})) // without one, go-nostr logs the relay's words
 	if err != nil {
+		// Errors of the request itself come from package outbound. Of the rest,
+		// all but the status quote the relay's headers.
+		var request *url.Error
+		if !errors.As(err, &request) && !strings.Contains(err.Error(), "expected handshake response status code") {
+			return errors.New("the relay did not open a WebSocket")
+		}
 		return fmt.Errorf("failed to connect to relay: %w", err)
 	}
 	c.relay = relay
@@ -262,6 +269,9 @@ func (c *Client) sendRequest(ctx context.Context, req NWCRequest) (*NWCResponse,
 
 	// Publish the request
 	if err := c.relay.Publish(ctx, event); err != nil {
+		if reason, refused := strings.CutPrefix(err.Error(), "msg: "); refused { // go-nostr's mark for the relay's own words
+			return nil, fmt.Errorf("the relay refused the request: %s", knownReason(reason))
+		}
 		return nil, fmt.Errorf("failed to publish request: %w", err)
 	}
 
@@ -270,7 +280,7 @@ func (c *Client) sendRequest(ctx context.Context, req NWCRequest) (*NWCResponse,
 	select {
 	case resp := <-respChan:
 		if resp.Error != nil {
-			return nil, fmt.Errorf("%w: %s - %s", ErrWalletError, resp.Error.Code, resp.Error.Message)
+			return nil, fmt.Errorf("%w: %s", ErrWalletError, knownCode(resp.Error.Code))
 		}
 		return resp, nil
 	case err := <-errChan:
@@ -280,6 +290,27 @@ func (c *Client) sendRequest(ctx context.Context, req NWCRequest) (*NWCResponse,
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// knownCode is code if NIP-47 defines it. Wallet and relay are strangers, and
+// what they write can name a person: none of it goes into an error, and so
+// into the log, but the words the protocol defines.
+func knownCode(code string) string {
+	switch code {
+	case "RATE_LIMITED", "NOT_IMPLEMENTED", "INSUFFICIENT_BALANCE", "QUOTA_EXCEEDED", "RESTRICTED", "UNAUTHORIZED",
+		"INTERNAL", "UNSUPPORTED_ENCRYPTION", "OTHER", "PAYMENT_FAILED", "NOT_FOUND":
+		return code
+	}
+	return "unknown code"
+}
+
+// knownReason is the prefix of a relay's refusal if NIP-01 or NIP-42 defines it.
+func knownReason(reason string) string {
+	switch prefix, _, _ := strings.Cut(reason, ":"); prefix {
+	case "duplicate", "pow", "blocked", "rate-limited", "invalid", "restricted", "mute", "error", "auth-required":
+		return prefix
+	}
+	return "no known reason"
 }
 
 // readResponses sends the first readable response to respChan. It runs in its

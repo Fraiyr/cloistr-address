@@ -60,9 +60,7 @@ func run() error {
 	defer func() { _ = db.Close() }()
 
 	// psql gets the same server, without the password on its command line.
-	conninfo := fmt.Sprintf("host=%s port=%d user=%s dbname=%s sslmode=%s",
-		cfg.Host, cfg.Port, cfg.User, cfg.Database, cfg.SSLMode)
-	r := &migrate.Runner{DB: db, Dir: dir, Apply: migrate.PSQL(conninfo, "PGPASSWORD="+cfg.Password)}
+	r := &migrate.Runner{DB: db, Dir: dir, Apply: migrate.PSQL(cfg.ConnectionStringWithoutPassword(), "PGPASSWORD="+cfg.Password)}
 
 	start := time.Now()
 	slog.Info("running database migrations", "dir", dir)

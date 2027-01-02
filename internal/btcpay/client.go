@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -296,6 +297,21 @@ func isTransientLNFailure(status int, body string) bool {
 		strings.Contains(body, "Payment method unavailable")
 }
 
+// errorCode is what BTCPay's own codes look like, such as invoice-not-found.
+var errorCode = regexp.MustCompile(`^[a-z][a-z0-9-]{1,60}$`)
+
+// refused is the error for an answer that is not a success. It leaves out
+// BTCPay's text, which quotes the order, and so a person, into our log.
+func refused(status int, body []byte) error {
+	var answer struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &answer) != nil || !errorCode.MatchString(answer.Code) {
+		return fmt.Errorf("BTCPay returned status %d, no code", status)
+	}
+	return fmt.Errorf("BTCPay returned status %d, code %s", status, answer.Code)
+}
+
 // send performs one BTCPay request within the caller's deadline.
 func (c *Client) send(ctx context.Context, method, url string, body []byte) (int, []byte, error) {
 	var rdr io.Reader
@@ -381,10 +397,10 @@ func (c *Client) CreateInvoice(ctx context.Context, amountSats int64, metadata m
 		}
 
 		if !isTransientLNFailure(status, string(respBody)) {
-			return nil, fmt.Errorf("BTCPay returned status %d: %s", status, string(respBody))
+			return nil, refused(status, respBody)
 		}
 
-		lastErr := fmt.Errorf("%w (attempt %d): %s", ErrPaymentMethodUnavailable, attempt, string(respBody))
+		lastErr := fmt.Errorf("%w (attempt %d): %w", ErrPaymentMethodUnavailable, attempt, refused(status, respBody))
 		slog.Warn("btcpay lightning unavailable, retrying if budget allows",
 			"attempt", attempt, "status", status)
 
@@ -417,7 +433,7 @@ func (c *Client) GetInvoice(ctx context.Context, invoiceID string) (*Invoice, er
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("BTCPay returned status %d: %s", status, string(respBody))
+		return nil, refused(status, respBody)
 	}
 
 	var invoice Invoice
@@ -438,7 +454,7 @@ func (c *Client) GetInvoicePaymentMethods(ctx context.Context, invoiceID string)
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("BTCPay returned status %d: %s", status, string(respBody))
+		return nil, refused(status, respBody)
 	}
 
 	var methods []InvoicePaymentMethod

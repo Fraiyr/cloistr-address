@@ -26,6 +26,12 @@ import (
 // with the content reply returns.
 func walletClient(t *testing.T, reply func(walletSK, clientPK string) string) *Client {
 	t.Helper()
+	return walletClientOK(t, true, reply)
+}
+
+// walletClientOK is walletClient; says is whether the relay says OK to a request.
+func walletClientOK(t *testing.T, says bool, reply func(walletSK, clientPK string) string) *Client {
+	t.Helper()
 	walletSK := nostr.GeneratePrivateKey()
 	walletPK, _ := nostr.GetPublicKey(walletSK)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +88,9 @@ func walletClient(t *testing.T, reply func(walletSK, clientPK string) string) *C
 				if id, ok := subs[req.ID]; ok {
 					to = id
 				}
-				send("OK", req.ID, true, "")
+				if says {
+					send("OK", req.ID, true, "")
+				}
 				send("EVENT", to, resp)
 			}
 		}

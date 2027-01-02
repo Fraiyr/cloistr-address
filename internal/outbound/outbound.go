@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"syscall"
@@ -37,6 +38,9 @@ var (
 	ErrTooLarge  = errors.New("answer too large")
 	ErrRedirects = errors.New("too many redirects")
 	ErrOwnHost   = errors.New("our own host")
+	// These two stand in for errors that quote the other server.
+	ErrUnreadable  = errors.New("unreadable answer")
+	ErrCertificate = errors.New("certificate not accepted")
 )
 
 // NewClient returns an http.Client with every limit but the size of the
@@ -228,7 +232,29 @@ func (t guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if redirected && t.ownRelays && ownRelays[cleanHost(r.URL.Hostname())] {
 		return nil, ErrNotPublic
 	}
-	return t.next.RoundTrip(r)
+	resp, err := t.next.RoundTrip(r)
+	if err != nil {
+		return nil, withoutTheirWords(err)
+	}
+	// http.Client would quote a redirect it cannot read.
+	if _, err := url.Parse(resp.Header.Get("Location")); err != nil && resp.StatusCode/100 == 3 {
+		_ = resp.Body.Close()
+		return nil, ErrUnreadable
+	}
+	return resp, nil
+}
+
+// withoutTheirWords replaces an error that quotes the other server: what a
+// stranger writes can name a person, and errors end up in the log.
+func withoutTheirWords(err error) error {
+	var cert *tls.CertificateVerificationError
+	switch msg := err.Error(); {
+	case errors.As(err, &cert):
+		return ErrCertificate
+	case strings.Contains(msg, `"`), strings.Contains(msg, "malformed"):
+		return ErrUnreadable
+	}
+	return err
 }
 
 // Get returns the body of url, at most MaxBody bytes.

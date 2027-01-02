@@ -63,3 +63,26 @@ func TestMakeInvoice_ALostConnectionIsSaidAtOnce(t *testing.T) {
 		t.Errorf("%d requests, want 1", n)
 	}
 }
+
+// An answer that came together with the error, or was still being read then,
+// counts. Without one the error stays.
+func TestOrLateResponse(t *testing.T) {
+	want, lost := &NWCResponse{ResultType: "make_invoice"}, errors.New("connection lost")
+	for name, early := range map[string]bool{"already there": true, "still being read": false} {
+		respChan := make(chan *NWCResponse, 1)
+		if early {
+			respChan <- want
+		}
+		got, err := orLateResponse(respChan, lost, func() {
+			if !early {
+				respChan <- want
+			}
+		})
+		if got != want || err != nil {
+			t.Errorf("%s: %v, %v, want the response", name, got, err)
+		}
+	}
+	if got, err := orLateResponse(make(chan *NWCResponse, 1), lost, func() {}); got != nil || err != lost {
+		t.Errorf("no answer: %v, %v, want the error", got, err)
+	}
+}

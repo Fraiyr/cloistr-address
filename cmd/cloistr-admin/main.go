@@ -26,6 +26,8 @@
 //	cloistr-admin address transfer --handle <name> --to <pubkey> [--domain d]
 //	cloistr-admin address lightning --handle <name> --mode proxy --address <ln-addr> [--domain d]
 //	cloistr-admin address list    --user <pubkey>
+//	cloistr-admin account suspend --user <pubkey> --reason <r>
+//	cloistr-admin account restore --user <pubkey> [--reason <r>]
 //	cloistr-admin tenant create   --id <name> --owner <pubkey>
 //	cloistr-admin tenant quota   --id <name> --type <quota_type> --limit <bytes>
 //	cloistr-admin reserve add     --handle <name> [--for <pubkey>] [--reason r]
@@ -141,6 +143,8 @@ func run(args []string, env func(string) string, stdout, stderr io.Writer) error
 		return c.do(http.MethodGet, "/admin/v1/me", nil)
 	case "address":
 		return c.cmdAddress(args[1:])
+	case "account":
+		return c.cmdAccount(args[1:])
 	case "reserve":
 		return c.cmdReserve(args[1:])
 	case "quota":
@@ -237,6 +241,20 @@ func (c *cli) cmdAddress(a []string) error {
 	default:
 		return errors.New("unknown address subcommand")
 	}
+}
+
+func (c *cli) cmdAccount(a []string) error {
+	if len(a) == 0 {
+		return errors.New("account subcommand required (suspend|restore)")
+	}
+	if a[0] != "suspend" && a[0] != "restore" {
+		return errors.New("unknown account subcommand")
+	}
+	fs := flag.NewFlagSet("account", flag.ExitOnError)
+	user := fs.String("user", "", "target pubkey (64 hex)")
+	reason := fs.String("reason", "", "why (required to suspend)")
+	_ = fs.Parse(a[1:])
+	return c.do(http.MethodPost, "/admin/v1/users/enabled", map[string]any{"pubkey": *user, "enabled": a[0] == "restore", "reason": *reason})
 }
 
 func (c *cli) cmdReserve(a []string) error {

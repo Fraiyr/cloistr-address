@@ -114,6 +114,56 @@ func (s *Storage) IsServiceAdmin(ctx context.Context, pubkey, serviceID string) 
 	return ok, nil
 }
 
+// ErrPlatformAdmin is returned for a suspension of a platform admin.
+var ErrPlatformAdmin = errors.New("a platform admin cannot be suspended")
+
+// SetUserEnabled suspends an account (enabled false) or lifts that. The other
+// services ask the same column. A platform admin is refused: two of them could
+// otherwise lock each other, and everybody, out of this API.
+func (s *Storage) SetUserEnabled(ctx context.Context, actor, sig, pubkey string, enabled bool, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // ErrTxDone after Commit is expected
+
+	var was, admin bool
+	err = tx.QueryRowContext(ctx, `SELECT enabled, is_platform_admin FROM users WHERE pubkey = $1 FOR UPDATE`, pubkey).Scan(&was, &admin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("read account: %w", err)
+	}
+	if was == enabled {
+		return nil
+	}
+	if admin && !enabled {
+		return ErrPlatformAdmin
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET enabled = $2, updated_at = NOW() WHERE pubkey = $1`, pubkey, enabled); err != nil {
+		return fmt.Errorf("set account enabled: %w", err)
+	}
+	action := "account.suspend"
+	if enabled {
+		action = "account.restore"
+	}
+	if err := writeAudit(ctx, tx, AuditEntry{
+		TableName:     "users",
+		RecordID:      pubkey,
+		Action:        action,
+		ActorPubkey:   actor,
+		SubjectPubkey: pubkey,
+		OldValues:     map[string]any{"enabled": was},
+		NewValues:     map[string]any{"enabled": enabled},
+		Metadata:      map[string]any{"source": "admin", "reason": reason},
+		Signature:     sig,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // ensureUser upserts a users row so FKs (addresses.pubkey, user_quotas.pubkey) hold.
 func ensureUser(ctx context.Context, tx *sql.Tx, pubkey string) error {
 	_, err := tx.ExecContext(ctx, `
@@ -555,6 +605,7 @@ type AddressSummary struct {
 type UserLookup struct {
 	Pubkey    string           `json:"pubkey"`
 	Addresses []AddressSummary `json:"addresses"`
+	Enabled bool `json:"enabled"` // false = suspended
 }
 
 // AdminLookupUser resolves a canonical username+domain to a pubkey and returns
@@ -574,6 +625,11 @@ func (s *Storage) AdminLookupUser(ctx context.Context, name, domain string) (*Us
 		return nil, nil
 	} else if err != nil {
 		return nil, fmt.Errorf("lookup user: %w", err)
+	}
+
+	enabled, err := s.UserEnabled(ctx, pubkey)
+	if err != nil {
+		return nil, err
 	}
 
 	// Return all active addresses for that pubkey.
@@ -600,7 +656,7 @@ func (s *Storage) AdminLookupUser(ctx context.Context, name, domain string) (*Us
 		return nil, err
 	}
 
-	return &UserLookup{Pubkey: pubkey, Addresses: addrs}, nil
+	return &UserLookup{Enabled: enabled, Pubkey: pubkey, Addresses: addrs}, nil
 }
 
 // ---------------------------------------------------------------------------

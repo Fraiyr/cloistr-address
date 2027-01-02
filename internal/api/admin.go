@@ -48,6 +48,9 @@ func (h *Handler) registerAdminRoutes(r *gin.Engine) {
 		// User lookup (name → pubkey + all addresses)
 		admin.GET("/users/lookup", h.adminLookupUser)
 
+		// Suspend an account, or lift that
+		admin.POST("/users/enabled", h.adminSetUserEnabled)
+
 		// Reserved usernames
 		admin.GET("/reserved", h.adminListReserved)
 		admin.POST("/reserved", h.adminAddReserved)
@@ -475,6 +478,44 @@ func (h *Handler) adminLookupUser(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+type adminSetUserEnabledRequest struct {
+	Pubkey  string `json:"pubkey" binding:"required"`
+	Enabled *bool  `json:"enabled" binding:"required"` // a pointer: left out is not false
+	Reason  string `json:"reason"`                     // required to suspend
+}
+
+// adminSetUserEnabled suspends an account or lifts that.
+// POST /admin/v1/users/enabled {"pubkey":"<64hex>","enabled":false,"reason":"spam"}
+func (h *Handler) adminSetUserEnabled(c *gin.Context) {
+	var req adminSetUserEnabledRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request: " + err.Error()})
+		return
+	}
+	pubkey := strings.ToLower(req.Pubkey)
+	if !validPubkey(pubkey) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid pubkey format"})
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if !*req.Enabled && reason == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "A reason is required to suspend an account."})
+		return
+	}
+	actor, sig := adminActor(c)
+	err := h.store.SetUserEnabled(c.Request.Context(), actor, sig, pubkey, *req.Enabled, reason)
+	if errors.Is(err, storage.ErrPlatformAdmin) {
+		c.JSON(http.StatusConflict, gin.H{"error": "A platform admin cannot be suspended."})
+		return
+	}
+	if err != nil {
+		abortStore(c, err, "Failed to change the account")
+		return
+	}
+	slog.Info("admin set account enabled", "account", safePrefix(pubkey), "enabled", *req.Enabled, "actor", safePrefix(actor))
+	c.JSON(http.StatusOK, gin.H{"success": true, "pubkey": pubkey, "enabled": *req.Enabled})
 }
 
 // --- Reserved ---

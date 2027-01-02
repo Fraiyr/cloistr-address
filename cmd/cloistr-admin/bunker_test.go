@@ -399,7 +399,7 @@ func TestBunker_URLOnTheCommandLineIsRefused(t *testing.T) {
 func TestUnknownArgumentsAreNotRepeated(t *testing.T) {
 	const typed = "hunter2"
 	for _, args := range [][]string{{typed}, {"--bunkr=" + typed}, {"me", "--bunker", typed}, {"me", "--bunker-file", typed},
-		{"address", typed}, {"reserve", typed}, {"quota", typed}, {"credits", typed}, {"tier", typed}, {"tenant", typed}, {"audit", typed}} {
+		{"address", typed}, {"account", typed}, {"reserve", typed}, {"quota", typed}, {"credits", typed}, {"tier", typed}, {"tenant", typed}, {"audit", typed}} {
 		srv, seen := nip98Server(t)
 		out, stderr, err := runCLI(t, map[string]string{"CLOISTR_ADMIN_API": srv.URL}, args...)
 		if err == nil || strings.Contains(out+stderr+err.Error(), typed) {

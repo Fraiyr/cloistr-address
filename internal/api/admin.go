@@ -48,6 +48,9 @@ func (h *Handler) registerAdminRoutes(r *gin.Engine) {
 		// User lookup (name → pubkey + all addresses)
 		admin.GET("/users/lookup", h.adminLookupUser)
 
+		// Suspend an account, or lift that
+		admin.POST("/users/enabled", h.adminSetUserEnabled)
+
 		// Reserved usernames
 		admin.GET("/reserved", h.adminListReserved)
 		admin.POST("/reserved", h.adminAddReserved)
@@ -72,6 +75,7 @@ func (h *Handler) registerAdminRoutes(r *gin.Engine) {
 
 		// Audit
 		admin.GET("/audit", h.adminListAudit)
+		admin.GET("/audit/verify", h.adminVerifyAudit)
 
 		// Served domains (proxied to cloistr-email; see admin_domains.go)
 		h.registerAdminDomainRoutes(admin)
@@ -178,6 +182,10 @@ func abortStore(c *gin.Context, err error, msg string) {
 		return
 	}
 	slog.Error(msg, "error", err)
+	if errors.Is(err, storage.ErrAudit) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Nothing was changed: this could not be written to the admin record, and no admin action is done without it. The service's log says why."})
+		return
+	}
 	c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
 }
 
@@ -421,14 +429,8 @@ func (h *Handler) adminSetLightning(c *gin.Context) {
 		return
 	}
 
-	if err := h.store.UpsertLightningConfig(ctx, addr.ID, addr.Pubkey, req.Mode, req.ProxyAddress); err != nil {
-		slog.Error("admin set_lightning failed", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update lightning config"})
-		return
-	}
-
 	actor, sig := adminActor(c)
-	_ = h.store.LogAdminAudit(ctx, storage.AuditEntry{
+	if err := h.store.UpsertLightningConfig(ctx, addr.ID, addr.Pubkey, req.Mode, req.ProxyAddress, storage.AuditEntry{
 		TableName:     "address_lightning",
 		RecordID:      strconv.FormatInt(addr.ID, 10),
 		Action:        "lightning.set",
@@ -436,7 +438,10 @@ func (h *Handler) adminSetLightning(c *gin.Context) {
 		SubjectPubkey: addr.Pubkey,
 		NewValues:     map[string]any{"mode": req.Mode, "proxy_address": req.ProxyAddress},
 		Signature:     sig,
-	})
+	}); err != nil {
+		abortStore(c, err, "Failed to update lightning config")
+		return
+	}
 
 	slog.Info("admin set lightning config",
 		"username", req.Username, "domain", domain,
@@ -475,6 +480,44 @@ func (h *Handler) adminLookupUser(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+type adminSetUserEnabledRequest struct {
+	Pubkey  string `json:"pubkey" binding:"required"`
+	Enabled *bool  `json:"enabled" binding:"required"` // a pointer: left out is not false
+	Reason  string `json:"reason"`                     // required to suspend
+}
+
+// adminSetUserEnabled suspends an account or lifts that.
+// POST /admin/v1/users/enabled {"pubkey":"<64hex>","enabled":false,"reason":"spam"}
+func (h *Handler) adminSetUserEnabled(c *gin.Context) {
+	var req adminSetUserEnabledRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request: " + err.Error()})
+		return
+	}
+	pubkey := strings.ToLower(req.Pubkey)
+	if !validPubkey(pubkey) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid pubkey format"})
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if !*req.Enabled && reason == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "A reason is required to suspend an account."})
+		return
+	}
+	actor, sig := adminActor(c)
+	err := h.store.SetUserEnabled(c.Request.Context(), actor, sig, pubkey, *req.Enabled, reason)
+	if errors.Is(err, storage.ErrPlatformAdmin) {
+		c.JSON(http.StatusConflict, gin.H{"error": "A platform admin cannot be suspended."})
+		return
+	}
+	if err != nil {
+		abortStore(c, err, "Failed to change the account")
+		return
+	}
+	slog.Info("admin set account enabled", "account", safePrefix(pubkey), "enabled", *req.Enabled, "actor", safePrefix(actor))
+	c.JSON(http.StatusOK, gin.H{"success": true, "pubkey": pubkey, "enabled": *req.Enabled})
 }
 
 // --- Reserved ---
@@ -524,6 +567,16 @@ func (h *Handler) adminListReserved(c *gin.Context) {
 
 // --- Quotas ---
 
+// refuseIdleQuota answers 400 for a limit that no service asks: setting it would
+// only look like a limit.
+func refuseIdleQuota(c *gin.Context, quotaTypeID string) bool {
+	if storage.QuotaEnforced(quotaTypeID) {
+		return false
+	}
+	c.JSON(http.StatusBadRequest, gin.H{"error": "No service enforces this limit, so it cannot be set. Only storage_bytes is enforced."})
+	return true
+}
+
 type adminSetQuotaRequest struct {
 	Pubkey      string `json:"pubkey" binding:"required"`
 	QuotaTypeID string `json:"quota_type_id" binding:"required"`
@@ -542,6 +595,19 @@ func (h *Handler) adminSetQuota(c *gin.Context) {
 	}
 	if req.Limit < 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "limit must be >= 0 (0 = unlimited)"})
+		return
+	}
+	if refuseIdleQuota(c, req.QuotaTypeID) {
+		return
+	}
+	// A tenant's limit replaces the person's own, which would then do nothing.
+	tenant, err := h.store.QuotaTenant(c.Request.Context(), req.Pubkey, req.QuotaTypeID)
+	if err != nil {
+		abortStore(c, err, "Failed to set quota")
+		return
+	}
+	if tenant != "" {
+		c.JSON(http.StatusConflict, gin.H{"error": "This account's limit is set by its tenant " + tenant + ". Change the tenant's limit instead."})
 		return
 	}
 	actor, sig := adminActor(c)
@@ -616,12 +682,8 @@ func (h *Handler) adminGrantCredits(c *gin.Context) {
 	}
 	actor, sig := adminActor(c)
 	ctx := c.Request.Context()
-	if err := h.store.AddCredits(ctx, req.Pubkey, req.AmountSats, req.Reason, req.ReferenceID); err != nil {
-		abortStore(c, err, "Failed to grant credits")
-		return
-	}
-	// credit_history already records the change; add a signed admin audit row too.
-	if err := h.store.LogAdminAudit(ctx, storage.AuditEntry{
+	// credit_history records the change too, without who did it.
+	if err := h.store.AddCredits(ctx, req.Pubkey, req.AmountSats, req.Reason, req.ReferenceID, storage.AuditEntry{
 		TableName:     "pubkey_credits",
 		RecordID:      req.Pubkey,
 		Action:        "credits.grant",
@@ -631,7 +693,8 @@ func (h *Handler) adminGrantCredits(c *gin.Context) {
 		Metadata:      map[string]any{"source": "admin"},
 		Signature:     sig,
 	}); err != nil {
-		slog.Warn("credits granted but audit write failed", "pubkey", safePrefix(req.Pubkey), "error", err)
+		abortStore(c, err, "Failed to grant credits")
+		return
 	}
 	balance, _ := h.store.GetCredits(ctx, req.Pubkey)
 	c.JSON(http.StatusOK, GrantCreditsResponse{
@@ -675,6 +738,23 @@ func (h *Handler) adminUpdateTier(c *gin.Context) {
 }
 
 // --- Audit ---
+
+// adminVerifyAudit walks the whole record and says whether it is as it was
+// written. A record that does not verify is an answer (ok: false), not an error.
+// GET /admin/v1/audit/verify
+func (h *Handler) adminVerifyAudit(c *gin.Context) {
+	report, err := h.store.VerifyAudit(c.Request.Context())
+	if errors.Is(err, storage.ErrNoAuditVerify) {
+		slog.Error("audit verify", "error", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "The record cannot be checked: the database does not have the function for it yet."})
+		return
+	}
+	if err != nil {
+		abortStore(c, err, "Failed to check the record")
+		return
+	}
+	c.JSON(http.StatusOK, report)
+}
 
 // adminListAudit returns audit log entries with optional filters.
 // GET /admin/v1/audit

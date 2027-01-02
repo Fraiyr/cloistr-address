@@ -179,7 +179,7 @@ func TestMakeInvoice_MalformedReplyIsAnError(t *testing.T) {
 }
 
 func TestDecryptNIP04_RefusesWhatTheLibraryCannotRead(t *testing.T) {
-	key := make([]byte, 32)
+	key := []byte(strings.Repeat("k", 32))
 	valid, err := nip04.Encrypt("hello", key)
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +205,7 @@ func TestDecryptNIP04_RefusesWhatTheLibraryCannotRead(t *testing.T) {
 }
 
 func TestDecryptNIP44_RefusesWhatTheLibraryCannotRead(t *testing.T) {
-	var key [32]byte
+	key := [32]byte([]byte(strings.Repeat("k", 32)))
 	valid, err := nip44.Encrypt("hello", key)
 	if err != nil {
 		t.Fatal(err)

@@ -128,6 +128,9 @@ func ParseConnectionURI(uri string) (*ConnectionConfig, error) {
 	if len(secret) != 64 {
 		return nil, fmt.Errorf("%w: invalid secret length", ErrInvalidURI)
 	}
+	if _, err := nostr.GetPublicKey(secret); err != nil { // better now than when somebody pays
+		return nil, fmt.Errorf("%w: the secret is not a key", ErrInvalidURI)
+	}
 
 	return &ConnectionConfig{
 		WalletPubkey: walletPubkey,

@@ -51,3 +51,32 @@ func TestVerifyAddress_DatabaseAway(t *testing.T) {
 		t.Errorf("%d %s, want 503, no verdict and a Retry-After", w.Code, w.Body)
 	}
 }
+
+// A suspended account may not send; its name goes on verifying, and may send
+// again once the account is switched on.
+func TestVerifyAddress_SuspendedAccount(t *testing.T) {
+	s := newShop(t)
+	s.h.cfg.InternalAPI.Secret = "s3cret"
+	r := s.h.Router()
+	s.register(s.name, s.buyer)
+	get := func(path string) string {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer s3cret")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	for _, on := range []bool{true, false, true} {
+		mustExec(t, s.db, `UPDATE users SET enabled = $2 WHERE pubkey = $1`, s.buyer, on)
+		var got VerifyAddressResponse
+		if err := json.Unmarshal([]byte(get("/internal/v1/addresses/verify?username="+s.name+"&pubkey="+s.buyer)), &got); err != nil || got.Valid != on {
+			t.Errorf("enabled %v: may send = %v (%v)", on, got.Valid, err)
+		}
+		if body := get("/.well-known/nostr.json?name=" + s.name); !strings.Contains(body, s.buyer) {
+			t.Errorf("enabled %v: the name no longer verifies: %s", on, body)
+		}
+	}
+}

@@ -632,19 +632,25 @@ type LightningConfigUpdate struct {
 	NWCSecretEncrypted string
 }
 
-func (s *Storage) UpsertLightningConfig(ctx context.Context, addressID int64, owner, mode, proxyAddress string) error {
+func (s *Storage) UpsertLightningConfig(ctx context.Context, addressID int64, owner, mode, proxyAddress string, audit ...AuditEntry) error {
 	return s.UpsertLightningConfigFull(ctx, addressID, owner, LightningConfigUpdate{
 		Mode:         mode,
 		ProxyAddress: proxyAddress,
-	})
+	}, audit...)
 }
 
 // UpsertLightningConfigFull upserts lightning config with all fields including NWC.
 // It returns ErrNotFound unless owner holds the address at the moment of the
 // write: the row lock waits out a transfer in progress, so a previous owner
 // cannot put their wallet back on an address they have just handed over.
-func (s *Storage) UpsertLightningConfigFull(ctx context.Context, addressID int64, owner string, update LightningConfigUpdate) error {
-	res, err := s.db.ExecContext(ctx, `
+func (s *Storage) UpsertLightningConfigFull(ctx context.Context, addressID int64, owner string, update LightningConfigUpdate, audit ...AuditEntry) error {
+	return s.audited(ctx, audit, func(db dbtx) error {
+		return upsertLightningConfig(ctx, db, addressID, owner, update)
+	})
+}
+
+func upsertLightningConfig(ctx context.Context, db dbtx, addressID int64, owner string, update LightningConfigUpdate) error {
+	res, err := db.ExecContext(ctx, `
 		INSERT INTO address_lightning (
 			address_id, mode, proxy_address,
 			nwc_relay_url, nwc_wallet_pubkey, nwc_secret_encrypted,
@@ -1034,7 +1040,7 @@ func (s *Storage) GetCredits(ctx context.Context, pubkey string) (int64, error) 
 }
 
 // AddCredits adds credits to a pubkey and records the transaction
-func (s *Storage) AddCredits(ctx context.Context, pubkey string, amountSats int64, reason, referenceID string) error {
+func (s *Storage) AddCredits(ctx context.Context, pubkey string, amountSats int64, reason, referenceID string, audit ...AuditEntry) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
@@ -1060,6 +1066,9 @@ func (s *Storage) AddCredits(ctx context.Context, pubkey string, amountSats int6
 	`, pubkey, amountSats, reason, referenceID)
 	if err != nil {
 		return fmt.Errorf("failed to record credit history: %w", err)
+	}
+	if err := writeAudits(ctx, tx, audit); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {

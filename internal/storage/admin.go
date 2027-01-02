@@ -19,7 +19,7 @@ type AuditEntry struct {
 	RecordID      string
 	Action        string
 	ActorPubkey   string
-	SubjectPubkey string // who the action was about (indexed; not in chain hash)
+	SubjectPubkey string // who the action was about (indexed; in the chain hash since version 2)
 	OldValues     any    // marshaled to JSONB (nil = NULL)
 	NewValues     any    // marshaled to JSONB (nil = NULL)
 	Metadata      any    // {source, user_agent, request_id, ...}
@@ -35,6 +35,45 @@ func toJSON(v any) (any, error) {
 		return nil, err
 	}
 	return b, nil
+}
+
+// ErrAudit means that the audit entry could not be written, so the action was
+// not done either.
+var ErrAudit = errors.New("write audit")
+
+// audited runs an action and writes its audit entries in one transaction: an
+// admin's action is on record, or it does not happen. Without entries (the same
+// action by the person or by a service) it just runs.
+func (s *Storage) audited(ctx context.Context, entries []AuditEntry, action func(dbtx) error) error {
+	if len(entries) == 0 {
+		return action(s.db)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // ErrTxDone after Commit is expected
+	if err := action(tx); err != nil {
+		return err
+	}
+	if err := writeAudits(ctx, tx, entries); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// dbtx is the database, or a transaction on it.
+type dbtx interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func writeAudits(ctx context.Context, tx *sql.Tx, entries []AuditEntry) error {
+	for _, e := range entries {
+		if err := writeAudit(ctx, tx, e); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeAudit inserts an audit row within an existing transaction.
@@ -65,14 +104,14 @@ func writeAudit(ctx context.Context, tx *sql.Tx, e AuditEntry) error {
 		VALUES ($1, $2, $3, $4, 'user', $5, $6, $7, $8, $9)
 	`, e.TableName, e.RecordID, e.Action, e.ActorPubkey, oldV, newV, meta, e.Signature, subjectPubkey)
 	if err != nil {
-		return fmt.Errorf("write audit: %w", err)
+		return fmt.Errorf("%w: %w", ErrAudit, err)
 	}
 	return nil
 }
 
-// LogAdminAudit writes a single audit row in its own transaction. Use for
-// actions whose primary mutation already has its own bookkeeping (e.g. credits,
-// which also records credit_history).
+// LogAdminAudit writes a single audit row in its own transaction. Only for what
+// was done elsewhere (a mail domain, at cloistr-email): here, the action and its
+// entry share a transaction.
 func (s *Storage) LogAdminAudit(ctx context.Context, e AuditEntry) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -112,6 +151,61 @@ func (s *Storage) IsServiceAdmin(ctx context.Context, pubkey, serviceID string) 
 		return false, fmt.Errorf("check service admin: %w", err)
 	}
 	return ok, nil
+}
+
+// ErrPlatformAdmin is returned for a suspension of a platform admin.
+var ErrPlatformAdmin = errors.New("a platform admin cannot be suspended")
+
+// SetUserEnabled suspends an account (enabled false) or lifts that. The other
+// services ask the same column. A platform admin is refused: two of them could
+// otherwise lock each other, and everybody, out of this API.
+func (s *Storage) SetUserEnabled(ctx context.Context, actor, sig, pubkey string, enabled bool, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // ErrTxDone after Commit is expected
+
+	if !enabled { // also somebody who has never used Me
+		if err := ensureUser(ctx, tx, pubkey); err != nil {
+			return err
+		}
+	}
+	var was, admin bool
+	err = tx.QueryRowContext(ctx, `SELECT enabled, is_platform_admin FROM users WHERE pubkey = $1 FOR UPDATE`, pubkey).Scan(&was, &admin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("read account: %w", err)
+	}
+	if was == enabled {
+		return nil
+	}
+	if admin && !enabled {
+		return ErrPlatformAdmin
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET enabled = $2, updated_at = NOW() WHERE pubkey = $1`, pubkey, enabled); err != nil {
+		return fmt.Errorf("set account enabled: %w", err)
+	}
+	action := "account.suspend"
+	if enabled {
+		action = "account.restore"
+	}
+	if err := writeAudit(ctx, tx, AuditEntry{
+		TableName:     "users",
+		RecordID:      pubkey,
+		Action:        action,
+		ActorPubkey:   actor,
+		SubjectPubkey: pubkey,
+		OldValues:     map[string]any{"enabled": was},
+		NewValues:     map[string]any{"enabled": enabled},
+		Metadata:      map[string]any{"source": "admin", "reason": reason},
+		Signature:     sig,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ensureUser upserts a users row so FKs (addresses.pubkey, user_quotas.pubkey) hold.
@@ -555,6 +649,7 @@ type AddressSummary struct {
 type UserLookup struct {
 	Pubkey    string           `json:"pubkey"`
 	Addresses []AddressSummary `json:"addresses"`
+	Enabled   bool             `json:"enabled"` // false = suspended
 }
 
 // AdminLookupUser resolves a canonical username+domain to a pubkey and returns
@@ -574,6 +669,11 @@ func (s *Storage) AdminLookupUser(ctx context.Context, name, domain string) (*Us
 		return nil, nil
 	} else if err != nil {
 		return nil, fmt.Errorf("lookup user: %w", err)
+	}
+
+	enabled, err := s.UserEnabled(ctx, pubkey)
+	if err != nil {
+		return nil, err
 	}
 
 	// Return all active addresses for that pubkey.
@@ -600,7 +700,7 @@ func (s *Storage) AdminLookupUser(ctx context.Context, name, domain string) (*Us
 		return nil, err
 	}
 
-	return &UserLookup{Pubkey: pubkey, Addresses: addrs}, nil
+	return &UserLookup{Enabled: enabled, Pubkey: pubkey, Addresses: addrs}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -709,6 +809,33 @@ type QuotaView struct {
 	QuotaLimit   int64 // 0 = unlimited
 	CurrentUsage int64
 	IsOverride   bool // true = row in user_quotas, false = type default
+
+	Unlimited bool   // QuotaLimit is 0
+	Enforced  bool   // false = no service asks this limit, see QuotaEnforced
+	Source    string // whose limit it is: "default", "own" or "tenant"
+	TenantID  string // the tenant, when Source is "tenant"
+}
+
+// QuotaEnforced reports whether any service asks this limit before it acts.
+// signing_requests_daily exists in the database, but nothing counts against it.
+func QuotaEnforced(quotaTypeID string) bool { return quotaTypeID == "storage_bytes" }
+
+// QuotaTenant returns the tenant whose limit applies to pubkey instead of its
+// own, or "". It picks the tenant as effective_quota() does.
+func (s *Storage) QuotaTenant(ctx context.Context, pubkey, quotaTypeID string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT tenant_id FROM tenant_quotas
+		WHERE quota_type_id = $2
+		  AND tenant_id = (SELECT tm.tenant_id FROM tenant_members tm WHERE tm.pubkey = $1 LIMIT 1)
+	`, pubkey, quotaTypeID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("quota tenant: %w", err)
+	}
+	return id, nil
 }
 
 // SetQuota upserts a per-user quota limit. limit 0 = unlimited.
@@ -794,10 +921,13 @@ func (s *Storage) GetQuotas(ctx context.Context, pubkey string) ([]QuotaView, er
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT qt.id, qt.display_name, qt.unit,
 		       eq.quota_limit, eq.current_usage,
-		       (uq.pubkey IS NOT NULL) AS is_override
+		       (uq.pubkey IS NOT NULL) AS is_override,
+		       COALESCE(tq.tenant_id, '')
 		FROM quota_types qt
 		CROSS JOIN LATERAL effective_quota($1, qt.id) eq
 		LEFT JOIN user_quotas uq ON uq.quota_type_id = qt.id AND uq.pubkey = $1
+		LEFT JOIN tenant_quotas tq ON tq.quota_type_id = qt.id
+		     AND tq.tenant_id = (SELECT tm.tenant_id FROM tenant_members tm WHERE tm.pubkey = $1 LIMIT 1)
 		ORDER BY qt.id
 	`, pubkey)
 	if err != nil {
@@ -808,8 +938,17 @@ func (s *Storage) GetQuotas(ctx context.Context, pubkey string) ([]QuotaView, er
 	var out []QuotaView
 	for rows.Next() {
 		var q QuotaView
-		if err := rows.Scan(&q.QuotaTypeID, &q.DisplayName, &q.Unit, &q.QuotaLimit, &q.CurrentUsage, &q.IsOverride); err != nil {
+		if err := rows.Scan(&q.QuotaTypeID, &q.DisplayName, &q.Unit, &q.QuotaLimit, &q.CurrentUsage, &q.IsOverride, &q.TenantID); err != nil {
 			return nil, err
+		}
+		q.Unlimited, q.Enforced = q.QuotaLimit == 0, QuotaEnforced(q.QuotaTypeID)
+		switch {
+		case q.TenantID != "":
+			q.Source = "tenant"
+		case q.IsOverride:
+			q.Source = "own"
+		default:
+			q.Source = "default"
 		}
 		out = append(out, q)
 	}
@@ -989,4 +1128,3 @@ func (s *Storage) ListAudit(ctx context.Context, f AuditListFilter) ([]AuditRow,
 	}
 	return out, rows.Err()
 }
-

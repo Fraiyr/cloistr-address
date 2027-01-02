@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"testing"
 )
@@ -29,14 +30,20 @@ func TestWithdrawnName_ItsWalletIsForgotten(t *testing.T) {
 	a := addressWithWallet(t, h, db)
 	other := addressWithWallet(t, h, db)
 	revoke(t, h, a.username)
-	for id, want := range map[int64]int{a.id: 0, other.id: 1} {
-		var n int
-		if err := db.QueryRow(`SELECT COUNT(*) FROM address_lightning WHERE address_id = $1 AND mode <> 'disabled'`, id).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		if n != want {
-			t.Errorf("%d wallets kept, want %d", n, want)
-		}
+	wantSettings(t, db, a.id, 0)
+	wantSettings(t, db, other.id, 2)
+}
+
+// wantSettings counts what an address keeps of its owner's: wallet and relay.
+func wantSettings(t *testing.T, db *sql.DB, id int64, want int) {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM address_lightning WHERE address_id = $1)
+		+ (SELECT COUNT(*) FROM address_relays WHERE address_id = $1)`, id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != want {
+		t.Errorf("address %d keeps %d settings, want %d", id, n, want)
 	}
 }
 
@@ -79,12 +86,15 @@ func TestWithdrawnName_AnotherBecomesTheMainOne(t *testing.T) {
 func TestWithdrawnName_TheMigrationPutsOldRowsRight(t *testing.T) {
 	h, db := pgHandler(t)
 	a := addressWithWallet(t, h, db)
+	other := addressWithWallet(t, h, db)
 	mustExec(t, db, `UPDATE addresses SET active = FALSE WHERE id = $1`, a.id)
-	sql, err := os.ReadFile("../../db/migrations/018_up.sql")
+	migration, err := os.ReadFile("../../db/migrations/018_up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, db, string(sql))
+	mustExec(t, db, string(migration))
+	wantSettings(t, db, a.id, 0)
+	wantSettings(t, db, other.id, 2)
 	if _, err := h.store.EnsureAutoAddress(context.Background(), a.owner, "cloistr.xyz"); err != nil {
 		t.Fatal(err)
 	}

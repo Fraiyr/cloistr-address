@@ -63,8 +63,8 @@ func TestListPricingTiers_StandardTierIsFreeAndCarriesAdditionalPrice(t *testing
 	r, mock := pricingRouter(t)
 	mock.ExpectQuery("FROM username_tiers").WillReturnRows(
 		tierRows().AddRow(1, "standard", 6, nil, int64(0), true))
-	mock.ExpectQuery("price_sats FROM products").
-		WillReturnRows(sqlmock.NewRows([]string{"price_sats"}).AddRow(int64(1000)))
+	mock.ExpectQuery("FROM products").
+		WillReturnRows(sqlmock.NewRows([]string{"price_sats", "enabled"}).AddRow(int64(1000), true))
 
 	code, got := getTiers(t, r)
 	if code != http.StatusOK {
@@ -79,8 +79,8 @@ func TestListPricingTiers_StandardTierIsFreeAndCarriesAdditionalPrice(t *testing
 	if got.Tiers[0].MaxLength != nil {
 		t.Errorf("max_length = %v, want null so the UI can render \"6+\"", *got.Tiers[0].MaxLength)
 	}
-	if got.AdditionalAddressSats != 1000 {
-		t.Errorf("additional = %d, want 1000; a free tier without it is half the truth",
+	if got.AdditionalAddressSats == nil || *got.AdditionalAddressSats != 1000 {
+		t.Errorf("additional = %v, want 1000; a free tier without it is half the truth",
 			got.AdditionalAddressSats)
 	}
 }
@@ -92,8 +92,8 @@ func TestListPricingTiers_OmitsDisabledTiers(t *testing.T) {
 		tierRows().
 			AddRow(1, "ultra_premium", 1, &two, int64(50000), false).
 			AddRow(2, "standard", 6, nil, int64(0), true))
-	mock.ExpectQuery("price_sats FROM products").
-		WillReturnRows(sqlmock.NewRows([]string{"price_sats"}).AddRow(int64(1000)))
+	mock.ExpectQuery("FROM products").
+		WillReturnRows(sqlmock.NewRows([]string{"price_sats", "enabled"}).AddRow(int64(1000), true))
 
 	code, got := getTiers(t, r)
 	if code != http.StatusOK {
@@ -119,20 +119,19 @@ func TestListPricingTiers_TierLookupFailureIs500(t *testing.T) {
 }
 
 // A missing catalog row must not become "additional names are free", which is
-// what a zero here would render as. Mirrors priceNameFor's fallback.
-func TestListPricingTiers_MissingAdditionalProductFallsBackNotFree(t *testing.T) {
+// what a zero here would render as, nor a guessed price.
+func TestListPricingTiers_MissingAdditionalProductIsNull(t *testing.T) {
 	r, mock := pricingRouter(t)
 	mock.ExpectQuery("FROM username_tiers").WillReturnRows(
 		tierRows().AddRow(1, "standard", 6, nil, int64(0), true))
-	mock.ExpectQuery("price_sats FROM products").WillReturnError(errNoRowsForTest())
+	mock.ExpectQuery("FROM products").WillReturnError(errNoRowsForTest())
 
 	code, got := getTiers(t, r)
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", code)
 	}
-	if got.AdditionalAddressSats != fallbackAdditionalPriceSats {
-		t.Errorf("additional = %d, want the %d fallback rather than a free-looking 0",
-			got.AdditionalAddressSats, fallbackAdditionalPriceSats)
+	if got.AdditionalAddressSats != nil {
+		t.Errorf("additional = %d, want null", *got.AdditionalAddressSats)
 	}
 }
 
@@ -141,8 +140,8 @@ func TestListPricingTiers_MissingAdditionalProductFallsBackNotFree(t *testing.T)
 func TestListPricingTiers_EmptyListIsArrayNotNull(t *testing.T) {
 	r, mock := pricingRouter(t)
 	mock.ExpectQuery("FROM username_tiers").WillReturnRows(tierRows())
-	mock.ExpectQuery("price_sats FROM products").
-		WillReturnRows(sqlmock.NewRows([]string{"price_sats"}).AddRow(int64(1000)))
+	mock.ExpectQuery("FROM products").
+		WillReturnRows(sqlmock.NewRows([]string{"price_sats", "enabled"}).AddRow(int64(1000), true))
 
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/pricing/tiers", nil))

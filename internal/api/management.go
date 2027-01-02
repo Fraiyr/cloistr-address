@@ -138,6 +138,10 @@ func (h *Handler) checkUsernameAvailability(c *gin.Context) {
 		// only discovers otherwise when the purchase fails. Refusing the quote is
 		// honest; a confident wrong number is not.
 		priced, err := h.priceNameFor(ctx, username, auth.GetPubkey(c))
+		if errors.Is(err, storage.ErrNotForSale) {
+			c.JSON(http.StatusOK, UsernameAvailabilityResponse{Username: username, Reason: notForSale})
+			return
+		}
 		if err != nil {
 			slog.Error("failed to price username", "username", username, "error", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Service error"})

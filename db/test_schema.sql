@@ -277,13 +277,26 @@ CREATE TABLE username_tiers (
     enabled BOOLEAN NOT NULL DEFAULT TRUE
 );
 INSERT INTO username_tiers (tier_name, min_length, max_length, price_sats) VALUES
-    ('ultra', 2, 2, 50000), ('premium', 3, 3, 10000), ('short', 4, 5, 5000), ('standard', 6, NULL, 0);
+    ('ultra_premium', 2, 2, 50000), ('premium', 3, 3, 10000), ('short', 4, 5, 5000), ('standard', 6, NULL, 0);
 
-CREATE OR REPLACE FUNCTION get_username_price(username_length INTEGER) RETURNS BIGINT AS $$
-    SELECT price_sats FROM username_tiers
-    WHERE enabled AND username_length >= min_length AND (max_length IS NULL OR username_length <= max_length)
-    ORDER BY price_sats DESC LIMIT 1;
-$$ LANGUAGE sql;
+-- As production has it, with its default of 1000 for a tier that is switched off.
+-- Me does not ask it (see PriceForLength).
+CREATE OR REPLACE FUNCTION get_username_price(username_length INTEGER)
+RETURNS BIGINT AS $$
+DECLARE
+    price BIGINT;
+BEGIN
+    SELECT price_sats INTO price
+    FROM username_tiers
+    WHERE enabled = TRUE
+      AND username_length >= min_length
+      AND (max_length IS NULL OR username_length <= max_length)
+    ORDER BY price_sats DESC
+    LIMIT 1;
+
+    RETURN COALESCE(price, 1000);  -- Default to standard if no tier found
+END;
+$$ LANGUAGE plpgsql;
 
 -- products: platform catalog (unified-platform-schema.sql).
 CREATE TABLE products (
@@ -303,6 +316,19 @@ CREATE TABLE products (
         (product_type = 'one_time' AND billing_period IS NULL)
     )
 );
+
+-- From migration 008: what a further name costs.
+INSERT INTO products (id, display_name, description, price_sats, product_type, billing_period,
+                      grants_service_access, grants_quota_increases, bundle_id) VALUES
+  ('address_standard_additional',
+   'Additional address (6+ chars)',
+   'A second or later 6+ character address on the same account. The first is free.',
+   1000, 'one_time', NULL, NULL, NULL, NULL)
+ON CONFLICT (id) DO UPDATE SET
+  display_name = EXCLUDED.display_name,
+  description  = EXCLUDED.description,
+  price_sats   = EXCLUDED.price_sats,
+  product_type = EXCLUDED.product_type;
 
 -- audit_log, copied from arbiter/cloistr/schemas/unified-platform-schema.sql (base
 -- table + the admin hash-chain section). Every admin mutation writes a row here,

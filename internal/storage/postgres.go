@@ -382,14 +382,29 @@ func (s *Storage) CanRegisterUsername(ctx context.Context, username, pubkey stri
 	return canRegister, nil
 }
 
-// GetUsernamePrice returns the price in sats for a username based on length
-func (s *Storage) GetUsernamePrice(ctx context.Context, usernameLength int) (int64, error) {
-	var price int64
-	err := s.db.QueryRowContext(ctx, `SELECT get_username_price($1)`, usernameLength).Scan(&price)
-	if err != nil {
-		return 0, fmt.Errorf("failed to get username price: %w", err)
+// ErrNotForSale means the price list has the thing switched off, or has no price
+// for it. There is no default price: one would sell what was switched off.
+var ErrNotForSale = errors.New("not for sale")
+
+// PriceForLength returns the tier a name of this length belongs to and its price
+// in sats, or ErrNotForSale. It reads the price list itself: the database's
+// get_username_price() answers 1000 for a length whose tier is switched off. If
+// tiers overlap the dearest counts, also when that one is switched off.
+func (s *Storage) PriceForLength(ctx context.Context, length int) (tier string, priceSats int64, err error) {
+	var enabled bool
+	err = s.db.QueryRowContext(ctx, `
+		SELECT tier_name, price_sats, enabled FROM username_tiers
+		WHERE $1 >= min_length AND (max_length IS NULL OR $1 <= max_length)
+		ORDER BY price_sats DESC
+		LIMIT 1
+	`, length).Scan(&tier, &priceSats, &enabled)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !enabled {
+		return "", 0, ErrNotForSale
 	}
-	return price, nil
+	if err != nil {
+		return "", 0, fmt.Errorf("failed to get name price: %w", err)
+	}
+	return tier, priceSats, nil
 }
 
 // CountRealAddresses returns how many CLAIMED addresses a pubkey holds.
@@ -549,40 +564,21 @@ func (s *Storage) QuotaGrantExists(ctx context.Context, referenceID string) (boo
 
 // GetProductPriceSats reads a one-time product's price from the catalog.
 //
-// Returns ErrProductNotFound when the row is absent, so a caller can tell "this
-// product is not configured" from "this product is free" — the same distinction
-// that made a failed price lookup render as "Free" on the signup page.
+// ErrNotForSale when the product is switched off or absent, so a caller can tell
+// that from "this product is free": a failed price lookup once rendered as "Free"
+// on the signup page.
 func (s *Storage) GetProductPriceSats(ctx context.Context, productID string) (int64, error) {
 	var price int64
+	var enabled bool
 	err := s.db.QueryRowContext(ctx,
-		`SELECT price_sats FROM products WHERE id = $1`, productID).Scan(&price)
-	if err == sql.ErrNoRows {
-		return 0, ErrProductNotFound
+		`SELECT price_sats, enabled FROM products WHERE id = $1`, productID).Scan(&price, &enabled)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !enabled {
+		return 0, ErrNotForSale
 	}
 	if err != nil {
 		return 0, fmt.Errorf("failed to get product price: %w", err)
 	}
 	return price, nil
-}
-
-// GetUsernameTier returns the tier name for a given username length
-func (s *Storage) GetUsernameTier(ctx context.Context, usernameLength int) (string, error) {
-	var tierName string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT tier_name FROM username_tiers
-		WHERE enabled = true
-		  AND $1 >= min_length
-		  AND (max_length IS NULL OR $1 <= max_length)
-		ORDER BY price_sats DESC
-		LIMIT 1
-	`, usernameLength).Scan(&tierName)
-	if err == sql.ErrNoRows {
-		return "standard", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("failed to get username tier: %w", err)
-	}
-	return tierName, nil
 }
 
 // GetAllActiveAddresses retrieves all active addresses for NIP-05 bulk response.
@@ -821,7 +817,7 @@ func (s *Storage) RegisterAddress(ctx context.Context, username, domain, pubkey 
 // Returns the address if successful, nil if username was taken or reserved.
 //
 // Alias pricing: pricing is determined by username length via username_tiers
-// (GetUsernamePrice / GetUsernameTier by the caller), so alias registrations
+// (PriceForLength by the caller), so alias registrations
 // are priced identically to first-address registrations for the same name length.
 // No special-casing needed here.
 func (s *Storage) AtomicRegisterAddress(ctx context.Context, username, domain, pubkey string, autoAssigned bool) (*Address, error) {

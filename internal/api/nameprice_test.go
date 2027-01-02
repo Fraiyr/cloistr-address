@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
@@ -34,10 +35,8 @@ func priceHandlerWithMock(t *testing.T) (*Handler, sqlmock.Sqlmock) {
 }
 
 func expectTierLookup(mock sqlmock.Sqlmock, price int64, tier string) {
-	mock.ExpectQuery("get_username_price").
-		WillReturnRows(sqlmock.NewRows([]string{"get_username_price"}).AddRow(price))
-	mock.ExpectQuery("tier_name").
-		WillReturnRows(sqlmock.NewRows([]string{"tier_name"}).AddRow(tier))
+	mock.ExpectQuery("FROM username_tiers").
+		WillReturnRows(sqlmock.NewRows([]string{"tier_name", "price_sats", "enabled"}).AddRow(tier, price, true))
 }
 
 func TestPriceNameFor_FirstRealNameIsFree(t *testing.T) {
@@ -61,8 +60,8 @@ func TestPriceNameFor_SecondFreeTierNameIsCharged(t *testing.T) {
 	h, mock := priceHandlerWithMock(t)
 	expectTierLookup(mock, 0, "standard")
 	mock.ExpectQuery("COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("price_sats FROM products").
-		WillReturnRows(sqlmock.NewRows([]string{"price_sats"}).AddRow(int64(1000)))
+	mock.ExpectQuery("FROM products").
+		WillReturnRows(sqlmock.NewRows([]string{"price_sats", "enabled"}).AddRow(int64(1000), true))
 
 	got, err := h.priceNameFor(context.Background(), "coldforge", "pubkey-a")
 	if err != nil {
@@ -115,13 +114,11 @@ func TestPriceNameFor_AnonymousCallerGetsTheTierPrice(t *testing.T) {
 	}
 }
 
-func TestPriceNameFor_MissingProductChargesFallbackNotZero(t *testing.T) {
-	// If the catalog row is missing, falling back to 0 would silently restore
-	// unlimited free names and look like it was working.
+func TestPriceNameFor_ProductLookupFailureIsAnError(t *testing.T) {
 	h, mock := priceHandlerWithMock(t)
 	expectTierLookup(mock, 0, "standard")
 	mock.ExpectQuery("COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
-	mock.ExpectQuery("price_sats FROM products").WillReturnError(sqlmock.ErrCancelled)
+	mock.ExpectQuery("FROM products").WillReturnError(sqlmock.ErrCancelled)
 
 	_, err := h.priceNameFor(context.Background(), "coldforge", "pubkey-a")
 	if err == nil {
@@ -129,25 +126,16 @@ func TestPriceNameFor_MissingProductChargesFallbackNotZero(t *testing.T) {
 	}
 }
 
-func TestPriceNameFor_ProductAbsentUsesDocumentedFallback(t *testing.T) {
+func TestPriceNameFor_ProductAbsentIsNotForSale(t *testing.T) {
 	h, mock := priceHandlerWithMock(t)
 	expectTierLookup(mock, 0, "standard")
 	mock.ExpectQuery("COUNT").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	mock.ExpectQuery("price_sats FROM products").WillReturnError(errNoRowsForTest())
+	mock.ExpectQuery("FROM products").WillReturnError(errNoRowsForTest())
 
-	got, err := h.priceNameFor(context.Background(), "coldforge", "pubkey-a")
-	if err != nil {
-		t.Fatalf("priceNameFor: %v", err)
-	}
-	if got.PriceSats != fallbackAdditionalPriceSats {
-		t.Fatalf("fallback price = %d, want %d — never 0", got.PriceSats, fallbackAdditionalPriceSats)
-	}
-	if !got.Additional {
-		t.Fatal("fallback must still be flagged Additional")
+	if got, err := h.priceNameFor(context.Background(), "coldforge", "pubkey-a"); !errors.Is(err, storage.ErrNotForSale) {
+		t.Fatalf("%+v, %v, want ErrNotForSale and no guessed price", got, err)
 	}
 }
 
-// errNoRowsForTest is the driver error the storage layer maps to
-// ErrProductNotFound. It must be sql.ErrNoRows itself: any other error is a
-// genuine lookup failure and must NOT reach the fallback.
+// errNoRowsForTest is the driver error the storage layer maps to ErrNotForSale.
 func errNoRowsForTest() error { return sql.ErrNoRows }

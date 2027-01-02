@@ -298,3 +298,23 @@ func TestVerifyAudit_WithoutTheFunction(t *testing.T) {
 		t.Errorf("err = %v, want ErrNoAuditVerify", err)
 	}
 }
+
+// Entries taken off the end break no link: only the newest entry, noted earlier,
+// shows it.
+func TestVerifyAudit_TheEndTakenOff(t *testing.T) {
+	s, exec := mixedChain(t)
+	r, _ := verify(t, s)
+	tip := AuditTip{r.LastID, r.LastHash}
+	record(t, s, "six")
+	if r, err := s.VerifyAudit(context.Background(), tip); err != nil || !r.OK {
+		t.Errorf("one more entry: %+v (%v)", r, err)
+	}
+	exec(`DELETE FROM audit_log WHERE action IN ('five', 'six')`)
+	if r, _ := verify(t, s); !r.OK {
+		t.Errorf("without a note this is not seen, and the test proves nothing: %+v", r)
+	}
+	record(t, s, "another five")
+	if r, err := s.VerifyAudit(context.Background(), tip); err != nil || r.OK || len(r.Problems) != 1 || r.Problems[0].ID != tip.ID {
+		t.Errorf("%+v (%v), want entry %d missed", r, err, tip.ID)
+	}
+}

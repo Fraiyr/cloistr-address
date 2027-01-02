@@ -31,8 +31,15 @@ type AuditProblem struct {
 	Problem string `json:"problem"`
 }
 
-// VerifyAudit walks the whole chain.
-func (s *Storage) VerifyAudit(ctx context.Context) (*AuditReport, error) {
+// AuditTip is the newest entry at some time.
+type AuditTip struct {
+	ID   int64
+	Hash string
+}
+
+// VerifyAudit walks the whole chain. An entry noted earlier must still be there:
+// entries taken off the end break no link.
+func (s *Storage) VerifyAudit(ctx context.Context, noted ...AuditTip) (*AuditReport, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("verify audit: %w", err)
@@ -59,6 +66,10 @@ func (s *Storage) VerifyAudit(ctx context.Context) (*AuditReport, error) {
 
 	r := &AuditReport{Problems: []AuditProblem{}}
 	bad, newer := 0, false
+	missing := map[AuditTip]bool{}
+	for _, tip := range noted {
+		missing[tip] = true
+	}
 	for rows.Next() {
 		var id int64
 		var old, unchanged, follows, known bool
@@ -95,8 +106,16 @@ func (s *Storage) VerifyAudit(ctx context.Context) (*AuditReport, error) {
 		}
 		if hash.Valid {
 			r.LastID, r.LastHash = id, hash.String
+			delete(missing, AuditTip{id, hash.String})
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("verify audit: %w", err)
+	}
+	for tip := range missing {
+		bad++
+		r.Problems = append(r.Problems, AuditProblem{ID: tip.ID, Problem: "was the newest entry at an earlier check and is gone, or is another one now"})
+	}
 	r.OK = bad == 0
-	return r, rows.Err()
+	return r, nil
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/api"
+	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/auditwatch"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/btcpay"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/config"
 	"git.aegis-hq.xyz/coldforge/cloistr-me/internal/logs"
@@ -75,6 +76,14 @@ func main() {
 			} else if n > 0 {
 				slog.Debug("pruned used NIP-98 events", "count", n)
 			}
+		}
+	}()
+
+	// Check the admin record, and note its newest entry in the log.
+	go func() {
+		w := auditwatch.New(store)
+		for ; ; time.Sleep(time.Hour) {
+			w.Check(context.Background())
 		}
 	}()
 

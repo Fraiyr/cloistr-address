@@ -45,6 +45,24 @@ var (
 	)
 )
 
+// AuditChain holds what the last check of the admin record found. Registered by
+// the first check that could be made, so a database without the check's function
+// does not look like a broken record.
+var (
+	AuditChainOK = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "cloistr_address_audit_chain_ok",
+		Help: "1 if the admin record verified at the last check, 0 if not",
+	})
+	AuditLastID = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "cloistr_address_audit_last_id",
+		Help: "Id of the newest entry of the admin record; it never falls",
+	})
+	AuditChecked = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "cloistr_address_audit_checked_timestamp_seconds",
+		Help: "When the admin record was last checked",
+	})
+)
+
 // Init registers all metrics
 func Init() {
 	prometheus.MustRegister(NIP05Requests)

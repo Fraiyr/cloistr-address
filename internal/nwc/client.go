@@ -275,61 +275,49 @@ func (c *Client) sendRequest(ctx context.Context, req NWCRequest) (*NWCResponse,
 	published := make(chan error, 1)
 	go func() { published <- c.relay.Publish(ctx, event) }()
 
-	resp, err := awaitResponse(ctx, respChan, errChan, published, c.relay.IsConnected)
-	if err != nil {
-		resp, err = orLateResponse(respChan, err, func() {
-			sub.Unsub() // ends the reader
-			<-read
-		})
+	// The reader ends with a response, or when none can come any more: the
+	// connection is lost, or the relay closed the subscription. That decides,
+	// not a missing OK (ErrNoOK), behind which the response can be on its way.
+	// The request is never sent again: the payer's next try makes a new
+	// invoice, and one that nobody was shown just expires.
+	timeout := time.After(30 * time.Second)
+	for waiting := true; waiting; {
+		select {
+		case <-read:
+			waiting = false
+			if err = ctx.Err(); err == nil {
+				err = ErrNoResponse
+			}
+		case err = <-published:
+			if err == nil || errors.Is(err, nostr.ErrNoOK) {
+				continue
+			}
+			waiting = false
+			if reason, refused := strings.CutPrefix(err.Error(), "msg: "); refused { // go-nostr's mark for the relay's own words
+				err = fmt.Errorf("the relay refused the request: %s", knownReason(reason))
+			} else {
+				err = fmt.Errorf("failed to publish request: %w", err)
+			}
+		case <-timeout:
+			waiting, err = false, ErrTimeout
+		case <-ctx.Done():
+			waiting, err = false, ctx.Err()
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	if resp.Error != nil {
-		return nil, fmt.Errorf("%w: %s", ErrWalletError, knownCode(resp.Error.Code))
-	}
-	return resp, nil
-}
 
-// orLateResponse is the response that came at the same moment as err, or was
-// still being read then; without one it is err. endReader returns when no
-// response can be added any more.
-func orLateResponse(respChan <-chan *NWCResponse, err error, endReader func()) (*NWCResponse, error) {
-	endReader()
+	// A response that came at the same moment as the error counts.
+	sub.Unsub() // ends the reader, if it has not ended
+	<-read
 	select {
 	case resp := <-respChan:
+		if resp.Error != nil {
+			return nil, fmt.Errorf("%w: %s", ErrWalletError, knownCode(resp.Error.Code))
+		}
 		return resp, nil
+	case err := <-errChan:
+		return nil, err
 	default:
 		return nil, err
-	}
-}
-
-// awaitResponse waits for the wallet's response, or for what ends the wait. If
-// both are there, select takes either: see orLateResponse.
-func awaitResponse(ctx context.Context, respChan <-chan *NWCResponse, errChan, published <-chan error, connected func() bool) (*NWCResponse, error) {
-	timeout := time.After(30 * time.Second)
-	for {
-		select {
-		case resp := <-respChan:
-			return resp, nil
-		case err := <-errChan:
-			return nil, err
-		case err := <-published:
-			if err == nil || errors.Is(err, nostr.ErrNoOK) && connected() {
-				continue // the wallet can still answer
-			}
-			if reason, refused := strings.CutPrefix(err.Error(), "msg: "); refused { // go-nostr's mark for the relay's own words
-				return nil, fmt.Errorf("the relay refused the request: %s", knownReason(reason))
-			}
-			// Not sent again, also if it may have arrived (ErrNoOK): the answer
-			// would come on the connection that is gone. The payer's next try
-			// makes a new invoice, and one that nobody was shown just expires.
-			return nil, fmt.Errorf("failed to publish request: %w", err)
-		case <-timeout:
-			return nil, ErrTimeout
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 	}
 }
 

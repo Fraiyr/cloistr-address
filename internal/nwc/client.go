@@ -167,8 +167,7 @@ func NewClientFromURI(uri string) (*Client, error) {
 
 // Connect establishes a connection to the relay
 func (c *Client) Connect(ctx context.Context) error {
-	relay, err := nostr.RelayConnect(ctx, c.config.RelayURL, nostr.WithHTTPClient(c.http),
-		nostr.WithNoticeHandler(func(string) {})) // without one, go-nostr logs the relay's words
+	relay, err := nostr.RelayConnect(ctx, c.config.RelayURL, nostr.WithHTTPClient(c.http))
 	if err != nil {
 		// Errors of the request itself come from package outbound. Of the rest,
 		// all but the status quote the relay's headers.

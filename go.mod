@@ -66,6 +66,8 @@ require (
 // go-nostr v0.52.3 races in Relay.Close: close() reads r.Connection while
 // the relay's writer goroutine sets it to nil. Not fixed upstream; fixed in
 // our fork (git.aegis-hq.xyz/coldforge/go-nostr, branch cloistr/v0.52.3),
-// whose tags from cloistr.3 on also check NIP-04/NIP-44 input lengths. The NWC
-// client tests close the client under -race. Drop this once upstream fixes it.
-replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.5
+// whose tags from cloistr.3 on also check NIP-04/NIP-44 input lengths, and
+// from cloistr.5.1 on a relay's NOTICE is not logged word for word. The NWC
+// client tests cover both, closing the client under -race. Drop this once
+// upstream fixes them.
+replace github.com/nbd-wtf/go-nostr => git.aegis-hq.xyz/coldforge/go-nostr v0.52.3-cloistr.5.1

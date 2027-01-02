@@ -228,6 +228,29 @@ func TestVerifyAudit_NoWriterCanBreakIt(t *testing.T) {
 	}
 }
 
+// A service may create functions in public. One named as PostgreSQL's own must not
+// be used: it could give every entry the same hash, or choose the ids.
+func TestVerifyAudit_PlantedFunctionsAreNotUsed(t *testing.T) {
+	for what, plant := range map[string]string{
+		"to_jsonb": `CREATE FUNCTION public.to_jsonb(public.audit_log) RETURNS jsonb LANGUAGE sql AS $$ SELECT '{"same":1}'::jsonb $$`,
+		"nextval":  `CREATE FUNCTION public.nextval(text) RETURNS bigint LANGUAGE sql AS $$ SELECT 2000000000::bigint $$`,
+	} {
+		t.Run(what, func(t *testing.T) {
+			s, exec := mixedChain(t)
+			exec(plant)
+			s.db.SetMaxIdleConns(0) // an open connection remembers the function it found before
+			record(t, s, "six", "seven")
+			if r, problems := verify(t, s); !r.OK || r.Entries != 7 || r.LastID > 100 {
+				t.Errorf("last id %d: %s", r.LastID, problems)
+			}
+			exec(`UPDATE audit_log SET metadata = '{"reason":"other"}' WHERE action = 'six'`)
+			if r, _ := verify(t, s); r.OK {
+				t.Error("a changed entry is not found")
+			}
+		})
+	}
+}
+
 // Many writers at once: one line, no fork.
 func TestVerifyAudit_ManyAtOnce(t *testing.T) {
 	s, _ := mixedChain(t)

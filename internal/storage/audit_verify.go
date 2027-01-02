@@ -34,10 +34,10 @@ type AuditProblem struct {
 // VerifyAudit walks the whole chain.
 func (s *Storage) VerifyAudit(ctx context.Context) (*AuditReport, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT a.id, a.hash_version IS NULL, a.entry_hash, audit_log_hash(a) IS NOT DISTINCT FROM a.entry_hash,
+		SELECT a.id, a.hash_version IS NULL, a.entry_hash, public.audit_log_hash(a) IS NOT DISTINCT FROM a.entry_hash,
 		       a.prev_hash IS NOT DISTINCT FROM lag(a.entry_hash) OVER (ORDER BY a.id),
-		       EXISTS (SELECT 1 FROM audit_log p WHERE p.entry_hash = a.prev_hash)
-		FROM audit_log a ORDER BY a.id`)
+		       EXISTS (SELECT 1 FROM public.audit_log p WHERE p.entry_hash = a.prev_hash)
+		FROM public.audit_log a ORDER BY a.id`)
 	var pe *pq.Error
 	if errors.As(err, &pe) && (pe.Code == "42883" || pe.Code == "42703") { // no such function, no such column
 		return nil, fmt.Errorf("%w: %w", ErrNoAuditVerify, err)

@@ -382,8 +382,9 @@ ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS entry_hash TEXT;  -- sha256(prev_
 -- and then: 'audit verify' prints them. Ids have gaps, which mean nothing. A JSON null
 -- and no value at all give the same hash.
 --
--- Both functions look only in schema public, whatever the writer's search_path: a
--- temporary table or another schema's audit_log must not be taken for this one.
+-- Both functions name their schema and look nowhere else but in pg_catalog, whatever
+-- the writer's search_path. Services may create objects in public, so a function
+-- there called to_jsonb or nextval must not be taken for PostgreSQL's own.
 -- Needs PostgreSQL 15, and the owner of audit_log_chain() (postgres) to install it.
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS hash_version SMALLINT;  -- NULL = 1, the first way
 
@@ -392,7 +393,7 @@ ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS hash_version SMALLINT;  --
 -- entry_hash. Columns that are NULL are left out, so that a NULLABLE column added
 -- later does not change the hash of older rows; one added with a default would.
 CREATE OR REPLACE FUNCTION public.audit_log_hash(e public.audit_log) RETURNS TEXT
-LANGUAGE plpgsql STABLE SET timezone = 'UTC' SET search_path = public, pg_temp AS $$
+LANGUAGE plpgsql STABLE SET timezone = 'UTC' SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF e.hash_version IS NULL THEN
         RETURN encode(sha256(convert_to(
@@ -415,7 +416,7 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.audit_log_chain() RETURNS TRIGGER
-LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     tip_id   public.audit_log.id%TYPE;
     tip_hash TEXT;
